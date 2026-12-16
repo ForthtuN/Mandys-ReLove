@@ -1,0 +1,27 @@
+name: Build Vodka name fix
+on:
+  push:
+    branches: [work/vodka-radio-name-compat]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Focused name compatibility tests
+        run: cargo test --locked called::tests::radio_name_compat
+      - name: Build ASI
+        run: cargo build --release --locked
+      - name: Stage artifact
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Path dist | Out-Null
+          Copy-Item target/release/protagonist_swap.dll dist/mandy-love.asi
+          (Get-FileHash dist/mandy-love.asi -Algorithm SHA256).Hash | Set-Content dist/SHA256.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mandy-relove-vodka
+          path: dist/
+          if-no-files-found: error

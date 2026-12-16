@@ -495,6 +495,39 @@ unsafe extern "C" fn picture_loaded(regs: *mut Regs) {
     }
 }
 
+/// Allow the specific Custom Radio detour, keeping the untouched bytes and original call check.
+/// We do not call WORDS_OF ourselves; names use FIND_ENTRY directly.
+fn words_of_prefix_ok(code: &[u8], site: usize, radio_relay: impl FnOnce(usize) -> bool) -> bool {
+    if code == WORDS_OF_PROLOGUE { return true; }
+    if code.len() != WORDS_OF_PROLOGUE.len() || code[0] != 0xE9
+        || code[5..] != WORDS_OF_PROLOGUE[5..] { return false; }
+    let displacement = i32::from_le_bytes(code[1..5].try_into().unwrap());
+    let Some(relay) = site.checked_add(5).and_then(|next| next.checked_add_signed(displacement as isize)) else { return false; };
+    radio_relay(relay)
+}
+
+/// The observed radio hook uses jmp [rip+0] to code inside its loaded ASI.
+fn radio_relay_target(code: &[u8]) -> Option<usize> {
+    if code.len() != 14 || code[..6] != [0xFF, 0x25, 0, 0, 0, 0] { return None; }
+    usize::try_from(u64::from_le_bytes(code[6..14].try_into().ok()?)).ok().filter(|target| *target != 0)
+}
+
+fn radio_relay(relay: usize) -> bool {
+    use windows_sys::Win32::Foundation::HMODULE;
+    use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleA, GetModuleHandleExA, GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT};
+    let mut code = [0u8; 14];
+    if !mem::bytes(relay, &mut code) { return false; }
+    let Some(target) = radio_relay_target(&code) else { return false; };
+    let mut owner: HMODULE = std::ptr::null_mut();
+    unsafe {
+        let radio = GetModuleHandleA(b"gta6-custom-radio.asi\0".as_ptr());
+        !radio.is_null() && GetModuleHandleExA(
+            GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+            target as *const u8, &mut owner,
+        ) != 0 && owner == radio
+    }
+}
+
 /// Apart from the mod's other hooks: when this cannot be placed, the rest works as before.
 pub fn install(base: usize) {
     BASE.store(base, Relaxed);
@@ -503,10 +536,11 @@ pub fn install(base: usize) {
         mem::bytes(base + rva, &mut b) && b == bytes
     };
     let mut call = [0u8; 5];
+    let mut words_of = [0u8; WORDS_OF_PROLOGUE.len()];
     let checks = [
         is(LOCK, &LOCK_PROLOGUE),
         is(UNLOCK, &UNLOCK_PROLOGUE),
-        is(WORDS_OF, &WORDS_OF_PROLOGUE) && mem::bytes(base + WORDS_OF_FINDS, &mut call) && hook::is_call_to(&call, base + WORDS_OF_FINDS, base + FIND_ENTRY),
+        mem::bytes(base + WORDS_OF, &mut words_of) && words_of_prefix_ok(&words_of, base + WORDS_OF, radio_relay) && mem::bytes(base + WORDS_OF_FINDS, &mut call) && hook::is_call_to(&call, base + WORDS_OF_FINDS, base + FIND_ENTRY),
         is(FIND_ENTRY + FIND_ENTRY_PROLOGUE.len(), &FIND_ENTRY_REST),
         // As the game has it, or a whole jump (`jmp [rip]` or `jmp rel32`) to who hooked it.
         is(FIND_ENTRY, &FIND_ENTRY_PROLOGUE) || is(FIND_ENTRY, &[0xFF, 0x25, 0, 0, 0, 0]) || is(FIND_ENTRY, &[0xE9]),
@@ -658,6 +692,30 @@ mod tests {
     use super::*;
 
     const NONE: &[&str] = &[];
+
+    #[test]
+    fn radio_name_compat() {
+        let site = 0x10000usize;
+        assert!(words_of_prefix_ok(&WORDS_OF_PROLOGUE, site, |_| panic!("pristine needs no relay")));
+        let mut hooked = WORDS_OF_PROLOGUE;
+        hooked[..5].copy_from_slice(&[0xE9, 0xFB, 0xEF, 0xFF, 0xFF]);
+        assert!(words_of_prefix_ok(&hooked, site, |relay| relay == 0xF000));
+        assert!(!words_of_prefix_ok(&hooked, site, |_| false));
+        let mut bad = hooked;
+        bad[5] ^= 1;
+        assert!(!words_of_prefix_ok(&bad, site, |_| true));
+        bad = hooked;
+        bad[0] = 0xE8;
+        assert!(!words_of_prefix_ok(&bad, site, |_| true));
+        assert!(!words_of_prefix_ok(&hooked[..5], site, |_| true));
+        let mut relay = [0u8; 14];
+        relay[..6].copy_from_slice(&[0xFF, 0x25, 0, 0, 0, 0]);
+        assert_eq!(radio_relay_target(&relay), None);
+        relay[6..].copy_from_slice(&0x1234u64.to_le_bytes());
+        assert_eq!(radio_relay_target(&relay), Some(0x1234));
+        relay[2] = 1;
+        assert_eq!(radio_relay_target(&relay), None);
+    }
 
     #[test]
     fn her_name_and_nothing_else() {
