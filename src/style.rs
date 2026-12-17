@@ -27,8 +27,19 @@ const LUCIA_OWN: [u32; 6] = [0xc370_5dc9, 0xffcb_d49f, 0xb969_1420, 0x2e50_b2e8,
 /// character there, not when it comes with an outfit of Lucia's own.
 const LUCIA_COLOR: u32 = 0xafa8_b4c2;
 
+/// Vicki's own hair (twelve of her looks, and the three others) and brows, which are in none of the
+/// tables: without them she kept hers under Lucia's (2026-12-15), and the game took one off again
+/// after every change of clothes.
+const PARTNERS_OWN: [(u32, Part); 3] = [(0x49ac_91c5, Part::Hair), (0x1e21_faa6, Part::Hair), (0xb233_fc57, Part::Brows)];
+
 /// The part of a person's style a piece is, if any.
 pub fn part(component: u32) -> Option<Part> {
+    if let Some(p) = PARTNERS_OWN.iter().find(|p| p.0 == component) {
+        return Some(p.1);
+    }
+    if let Some(p) = crate::people::ALL.iter().flat_map(|p| p.style).find(|p| p.0 == component) {
+        return Some(p.1);
+    }
     let tables: [(&[u32], Part); 9] = [
         (&HAIR, Part::Hair),
         (&HAIR_COLOR, Part::HairColor),
@@ -300,6 +311,25 @@ mod tests {
         let asked = of(&[0x4f8b_73eb, 0x5d78_8b10, 0xc370_5dc9, 0xa187_dec1, 0xb969_1420, 0xa91a_1d63, 0x2e50_b2e8, 0x776b_20b8, 0x5305_781b]);
         let got = chosen(&asked, &mandy(), true);
         assert_eq!(got, of(&[0xa187_dec1, 0xa91a_1d63]));
+    }
+
+    /// 2026-12-15 23:12:10: a scene's ponytail on Vicki, in a save that holds Mandy's brows.
+    #[test]
+    fn ponytail_on_vicki() {
+        use crate::roster::{anothers, own, MANDY, VICKI};
+        let vicki = of(own(VICKI));
+        let mut asked = of(&[0x7733_f39e, 0xc1b0_5a8b, 0x4f4a_1246]);
+        asked.extend(vicki.iter().filter(|p| p.0 != 0x49ac_91c5 && p.0 != 0xb233_fc57));
+        asked.retain(|p| !anothers(VICKI, p.0));
+        let got = chosen(&asked, &vicki, false);
+        assert_eq!(got, of(&[0xc1b0_5a8b]));
+        assert!(gives_way(0x49ac_91c5, &got) && !gives_way(0xb233_fc57, &got));
+        // Back to Mandy from a save of Vicki's: nothing of Vicki's stays, what both have does.
+        let mut back = vicki.clone();
+        back.extend(of(&[0x4f4a_1246]));
+        back.retain(|p| !anothers(MANDY, p.0));
+        assert_eq!(back, of(&[0x72c8_3830, 0x9a20_772d, 0xadb2_06b7, 0x4f4a_1246]));
+        assert!(of(own(MANDY)).iter().all(|p| !anothers(MANDY, p.0)));
     }
 
     /// Lucia's everyday self: Mandy stays as she is.

@@ -5,7 +5,7 @@ A story-friendly GTA VI mod: Mandy takes Lucia's place, dressed for each scene.
 - Mandy's own face, body and facial animation.
 - She talks to people, fights and dodges as Lucia does. The voice is still Lucia's: the mod does not change any audio.
 - Hairstyles, hair colours and make-up from the salon, the mirror and the story show on Mandy.
-- Mandy and Lucia change places: in the story, in their names and in the phone.
+- Mandy and Lucia change places: in the story, in their names, in the phone and on the map.
 - The outfit each moment of the story calls for: work, formal, sleep, disguises and everyday clothes.
 - Scene outfits change without showing the one before, in most cases.
 
@@ -21,6 +21,11 @@ It is based on [Mandy Love](https://github.com/Cosatal/Mandy-love) by Cosatal.
 - It is provided as it is, without warranty. Back up your saves and use it at your own risk.
 
 If you own any of the material and have a concern, please open an issue.
+
+## New in 1.3.0
+
+- Added: Mandy's M on the map. Lucia's markers now show the M instead of the L.
+- Fixed: Lucia's portrait showing up instead of Mandy's when you hold right on the D-pad.
 
 ## New in 1.2.0
 
@@ -53,6 +58,7 @@ Only one computer: the Xbox version 1.0.2.1, vodka 0.7.3 and VISE 0.4.0, with an
 ## Known limits
 
 - Spoken lines and their subtitles still say Lucia. Photos the game already has, such as those sent in messages, still show her.
+- The small face on the mission card still shows Lucia. The game has no picture of Mandy in that style.
 - If something goes wrong with Mandy's model, `lucia_body = own` goes back to Lucia's model in Mandy's look, from the next load.
 
 ## Install

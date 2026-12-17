@@ -23,7 +23,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering::Relaxed};
 use crate::hook::{self, Patch, Regs};
 use crate::mem;
 use crate::settings::{self, Wardrobe};
-use crate::{event, known, style, zrox};
+use crate::{event, known, slots, style, zrox};
 
 pub(crate) fn say(text: std::fmt::Arguments) {
     crate::log(&text.to_string());
@@ -72,6 +72,21 @@ const LUCIA_BODY: [u32; 28] = [
     0x4086_335a, 0x492e_ee75, 0x4940_0ca6, 0x5ba5_864b, 0x5ca5_6403, 0x5f68_91a8, 0x6675_a3a8, 0x998d_7603,
     0x9b09_8d4e, 0xa4ee_28a8, 0xabc6_37da, 0xb669_3d58, 0xc4a5_0ff5, 0xc692_bc3f, 0xcd0b_9b15, 0xdc18_0dce,
     0xdd50_0b66, 0xdde9_3772, 0xf058_5a87, 0xf4bb_0664,
+];
+
+/// Jason's own body: the pieces that nearly all of his 228 whole outfits hold and none of the kits of
+/// the men of `roster` nor Lucia's does (read from his kit 2026-12-16). Each of those outfits has some.
+#[rustfmt::skip]
+const JASON_BODY: [u32; 27] = [
+    0x025f_155a, 0x0a10_293e, 0x1ffa_54dc, 0x2578_9079, 0x32fe_9e34, 0x38c9_2bd2, 0x4043_69b4, 0x4763_f298, 0x55a0_8b23, 0x5d08_bce5,
+    0x6f26_d753, 0x7697_8833, 0x7d49_e472, 0x8580_b9d6, 0x8595_c4c1, 0x8797_57f2, 0x9035_5d25, 0x97ce_a2b6, 0x9b35_5f82, 0xaf03_009b,
+    0xaf85_056d, 0xb0d5_2151, 0xb202_4167, 0xb543_c553, 0xb9ba_b173, 0xbb79_5106, 0xbdbf_ef4d,
+];
+
+/// An everyday outfit of Jason's own kit (30e2daa9), for a save that holds the character's own clothes.
+const JASON_DAILY: [(u32, u32); 7] = [
+    (0x8b4e_776f, 0x44e2_1c90), (0x6e7f_7bae, 0x44e2_1c90), (0x6a65_8c14, 0x44e2_1c90), (0x14d0_6dca, 0x44e2_1c90),
+    (0x8459_f6c8, 0x44e2_1c90), (0xc8c1_9db6, 0x1465_a09b), (0xf454_bfe1, 0x6d32_54dc),
 ];
 
 static BASE: AtomicUsize = AtomicUsize::new(0);
@@ -162,6 +177,8 @@ pub struct Lead {
     merge_stale: AtomicBool,
     merge_busy: AtomicBool,
     merge_said: Mutex<Vec<(u32, u32)>>,
+    /// The character whose person was last told apart in the log.
+    person_said: AtomicUsize,
     /// The outfit an event of the story put on her, kept on while it loads.
     event: Mutex<event::Event>,
 }
@@ -199,6 +216,7 @@ impl Lead {
             merge_stale: AtomicBool::new(false),
             merge_busy: AtomicBool::new(false),
             merge_said: Mutex::new(Vec::new()),
+            person_said: AtomicUsize::new(0),
             event: Mutex::new(event::Event::new()),
         }
     }
@@ -337,6 +355,24 @@ fn own_attire(pieces: &[(u32, u32)], worn: &[(u32, u32)]) -> bool {
     own >= 3
         && !pieces.iter().any(|p| p.0 == 0x6f49_ee5a)
         && !(lucias_body(pieces) && pieces.iter().any(|p| story_piece(p.0, worn)))
+}
+
+/// Whether a piece is a garment by the game's own slots. The tables, made for Lucia, take two pieces of
+/// the men's bodies for garments (6f26d753, Jason's, and 255eb328, Raul's), so they only tell what the
+/// game does not.
+fn garment(component: u32) -> bool {
+    slots::garment(component).unwrap_or_else(|| zrox::is_wearable(component) || !zrox::is_identity(component) && style::part(component).is_none())
+}
+
+/// As `own_attire` for a man: nearly all of the outfit's garments are the look's own (Jason has many in
+/// common with them: 25 of Cal's, 75 of Dre'Quan's).
+fn his_attire(pieces: &[(u32, u32)], worn: &[(u32, u32)]) -> bool {
+    if pieces.iter().any(|p| JASON_BODY.contains(&p.0)) {
+        return false;
+    }
+    let all: Vec<u32> = pieces.iter().map(|p| p.0).filter(|c| garment(*c)).collect();
+    let own = all.iter().filter(|c| worn.iter().any(|w| w.0 == **c)).count();
+    own >= 3 && own * 5 >= all.len() * 4
 }
 
 /// The same for story outfits met later: learned from the outfit, kept in a file beside the DLL.
@@ -648,6 +684,9 @@ impl Lead {
             // look: his hair and clothes with no body under them. The same guard as for a worn
             // look: under two thirds of his own look's pieces, and his own default look is put
             // on in its place.
+            if self.own_body(&pieces) {
+                return None;
+            }
             let whole = look_pieces(own)?;
             let held = whole.iter().filter(|p| pieces.contains(p)).count();
             let bodiless = !whole.is_empty() && held * 3 < whole.len() * 2;
@@ -682,7 +721,7 @@ impl Lead {
             if mode != Wardrobe::Off {
                 let pieces = look_pieces(appearance);
                 // Lucia's own body in it: put together from nothing for Lucia herself.
-                let hers = self.index == 0 && pieces.as_ref().is_some_and(|p| lucias_body(p));
+                let hers = pieces.as_ref().is_some_and(|p| self.own_body(p));
                 // The guard: an outfit of the game's that holds neither Lucia's own body nor
                 // at least half of the pieces of the look the lead wears has no body to show
                 // (seen 2026-12-05: 20 to 23 pieces, drawn as floating clothes). It is not let
@@ -702,8 +741,7 @@ impl Lead {
                 // Lucia's other skin left on the character by a story outfit, in a save too: taken off.
                 let alt_left = self.index == 0 && pieces.as_ref().is_some_and(|p| p.iter().any(|x| lucia_alt(x.0)));
                 // Mandy's own outfit, saved as Lucia's: Lucia's everyday clothes in its place.
-                let attire = self.index == 0
-                    && pieces.as_ref().is_some_and(|p| self.wearing_pieces.lock().is_ok_and(|w| own_attire(p, &w)));
+                let attire = pieces.as_ref().is_some_and(|p| self.wearing_pieces.lock().is_ok_and(|w| if self.index == 0 { own_attire(p, &w) } else { his_attire(p, &w) }));
                 if (on_merged || alt_left || attire) && !hers {
                     if let Some(look) = self.clothes_merged(appearance, true) {
                         return Some(look);
@@ -711,7 +749,7 @@ impl Lead {
                 }
                 let bodiless = pieces.is_some() && of > 0 && !hers && !on_merged && held * 3 < of * 2;
                 let through = match mode {
-                    Wardrobe::On => !bodiless,
+                    Wardrobe::On if self.index == 0 => !bodiless,
                     _ => !hers && !bodiless,
                 };
                 if through {
@@ -765,7 +803,7 @@ impl Lead {
     /// `rebuilt`: an outfit the game put together on such a look (it holds the character's body
     /// and may hold Lucia's hair back, seen 2026-12-08): made again the same way.
     fn clothes_merged(&self, appearance: u64, rebuilt: bool) -> Option<u64> {
-        if self.index != 0 || self.merge_hold.load(Relaxed) || !settings::lucia_clothes() || settings::wardrobe(0) == Wardrobe::Off {
+        if self.merge_hold.load(Relaxed) || !self.clothes_on() {
             return None;
         }
         let (id, filed) = (mem::u32(appearance as usize)?, mem::u32(appearance as usize + 4)?);
@@ -779,8 +817,11 @@ impl Lead {
             }
         }
         let pieces = look_pieces(appearance)?;
-        if !rebuilt && !lucias_body(&pieces) {
+        if !rebuilt && !self.own_body(&pieces) {
             return None;
+        }
+        if self.index != 0 {
+            return self.his_clothes((id, filed), key, &pieces, rebuilt);
         }
         // Which piece is clothing and which is the person (head, hair, eyes, skin, body) is read
         // from the Z-ROX item tables (credit: KLVS and Z-ROX), the way the Modmee Character Editor
@@ -796,13 +837,50 @@ impl Lead {
             self.note_pieces(self.look.load(Relaxed));
         }
         let worn_all: Pieces = self.wearing_pieces.lock().ok()?.clone();
-        let own_person = |c: u32| zrox::is_identity(c) || MANDY_BODY.contains(&c);
+        // Mandy by her own list, seen right on the screen; another by the game's own slots, and what
+        // those do not tell by whether all of her looks hold it, as Mandy's list was made.
+        let key_now = self.other.load(Relaxed);
+        let listed = key_now == crate::roster::MANDY;
+        let her_looks = if listed { Vec::new() } else { looks_of(key_now) };
+        let own_person = |c: u32| {
+            if listed {
+                return zrox::is_identity(c) || MANDY_BODY.contains(&c);
+            }
+            match slots::what(c) {
+                slots::Is::Person => true,
+                slots::Is::Clothes => false,
+                slots::Is::Either => style::part(c).is_some() || crate::roster::own(key_now).contains(&c) || her_looks.is_empty() || in_every(&her_looks, c),
+            }
+        };
         let base: Pieces = worn_all.iter().filter(|p| !zrox::is_wearable(p.0) && own_person(p.0)).copied().collect();
         // Her own clothes are never put on, not even from an outfit the game put together on
         // her look (`rebuilt`), which holds them.
         let own_clothes: Vec<u32> = worn_all.iter().filter(|p| !own_person(p.0)).map(|p| p.0).collect();
         let not_hers = |c: u32| !(rebuilt && own_clothes.contains(&c));
-        let attire = own_attire(&pieces, &worn_all);
+        if !listed && self.person_said.swap(key_now as usize, Relaxed) != key_now as usize {
+            let (hers, rest): (Pieces, Pieces) = worn_all.iter().partition(|p| own_person(p.0));
+            say(format_args!("{}: of the {} pieces of her look, her person ({}): {}; her clothes: {}", settings::character(self.index).name, worn_all.len(), hers.len(), shown(&hers), shown(&rest)));
+        }
+        // A save made with another partner: what she wears was put together on that one's body.
+        let mut pieces = pieces;
+        let mut attire = own_attire(&pieces, &worn_all);
+        if rebuilt && base.iter().any(|b| style::part(b.0).is_none() && !pieces.iter().any(|p| p.0 == b.0)) {
+            for (_, name, key) in crate::roster::ALL.iter().filter(|c| c.2 != key_now) {
+                let looks = looks_of(*key);
+                let Some(person) = strangers(&pieces, &looks, &worn_all) else { continue };
+                attire |= looks.iter().any(|l| own_attire(&pieces, l));
+                let before = pieces.len();
+                pieces.retain(|p| !person.contains(&p.0));
+                say(format_args!("{} wears: an outfit put together on {name}: {} of its {before} pieces are {name}'s own and left out", self.name, before - pieces.len()));
+                break;
+            }
+        }
+        // And what is known to be another partner's, whose looks are not in to be read.
+        pieces.retain(|p| !crate::roster::anothers(key_now, p.0) || worn_all.iter().any(|w| w.0 == p.0));
+        let left = crate::roster::left_by_others(key_now, &pieces);
+        pieces.retain(|p| !left.contains(&p.0) || worn_all.iter().any(|w| w.0 == p.0));
+        // Lucia's other skins are told the same way for every partner. By their slot, the story's
+        // wig (09ceab10, 44cb5cfa) was taken for one and left out (Vicki, 2026-12-15 23:26).
         learn_alt(&pieces, &worn_all);
         // Her hairstyle, its colour, her brows and make-up, where they are not just Lucia's own:
         // they take the place of the character's (asked for 2026-12-15).
@@ -897,6 +975,83 @@ impl Lead {
         Some(look as u64)
     }
 
+    /// Whether this lead's own outfits go on the character.
+    fn clothes_on(&self) -> bool {
+        settings::wardrobe(self.index) != Wardrobe::Off && (self.index != 0 || settings::lucia_clothes())
+    }
+
+    /// Whether `pieces` hold a part of this lead's own body.
+    fn own_body(&self, pieces: &[(u32, u32)]) -> bool {
+        if self.index == 0 { lucias_body(pieces) } else { pieces.iter().any(|p| JASON_BODY.contains(&p.0)) }
+    }
+
+    /// The garments among `pieces`, in order.
+    fn garments(&self, pieces: &[(u32, u32)]) -> Vec<u32> {
+        if self.index == 0 {
+            return garments(pieces);
+        }
+        let mut all: Vec<u32> = pieces.iter().map(|p| p.0).filter(|c| garment(*c)).collect();
+        all.sort_unstable();
+        all.dedup();
+        all
+    }
+
+    /// Jason's clothes on the character: as `clothes_merged`, told by the game's own slots alone. Of
+    /// the look the character was given, the person; of the outfit, the garments. A person's piece of
+    /// the outfit (his own, or another character's a save was made with) is left out, and said.
+    fn his_clothes(&self, (id, filed): (u32, u32), key: (u32, u32, u64), pieces: &[(u32, u32)], rebuilt: bool) -> Option<u64> {
+        if self.wearing_pieces.lock().is_ok_and(|w| w.is_empty()) {
+            self.note_pieces(self.look.load(Relaxed));
+        }
+        let worn_all: Pieces = self.wearing_pieces.lock().ok()?.clone();
+        let who = settings::character(self.index).name;
+        let (person, own): (Pieces, Pieces) = worn_all.iter().copied().partition(|p| !garment(p.0));
+        let other = self.other.load(Relaxed) as usize;
+        if !worn_all.is_empty() && self.person_said.swap(other, Relaxed) != other {
+            say(format_args!("{who}: of the {} pieces of his look, his person ({}): {}; his clothes: {}", worn_all.len(), person.len(), shown(&person), shown(&own)));
+        }
+        let attire = rebuilt && his_attire(pieces, &worn_all);
+        let clothes: Pieces = if attire { JASON_DAILY.to_vec() } else { pieces.iter().filter(|p| garment(p.0)).copied().collect() };
+        if let Ok(mut b) = self.merge_base.lock() {
+            *b = person.clone();
+        }
+        if person.is_empty() || clothes.is_empty() {
+            say(format_args!("{} wears: nothing made of outfit id {id:#010x} filed {filed:#010x}: {} pieces of the person, {} garments of its {}", self.name, person.len(), clothes.len(), pieces.len()));
+            return None;
+        }
+        let all: Pieces = person.iter().chain(clothes.iter()).copied().collect();
+        let (look, count) = self.compose(&all, filed, rebuilt);
+        if let (Some(look), Ok(mut c)) = (look, self.merge_content.lock()) {
+            c.push((all, look));
+        }
+        let first = self.merge_said.lock().is_ok_and(|mut s| {
+            let new = !s.contains(&(id, filed)) && s.len() < 4096;
+            if new {
+                s.push((id, filed));
+            }
+            new
+        });
+        if first {
+            let left: Pieces = pieces.iter().filter(|p| !garment(p.0) && !JASON_BODY.contains(&p.0) && !person.iter().any(|w| w.0 == p.0)).copied().collect();
+            say(format_args!(
+                "{} wears: his clothes on {who}: outfit id {id:#010x} filed {filed:#010x} of {} pieces{}: {} of the person + {} garments, {count} taken: {}; the clothes: {}; left out, of a person: {}",
+                self.name,
+                pieces.len(),
+                if attire { " is the character's own, everyday clothes in its place" } else if rebuilt { ", put together on the character" } else { "" },
+                person.len(),
+                clothes.len(),
+                if look.is_some() { "made" } else { "no look came of it" },
+                shown(&clothes),
+                shown(&left)
+            ));
+        }
+        let look = look?;
+        if let Ok(mut m) = self.merge_made.lock() {
+            m.push((key, look));
+        }
+        Some(look as u64)
+    }
+
     /// A look made by the game's composer from `pieces`, in that order (for one place, the
     /// game keeps the piece added last), and its count of pieces. `filed`: the hash given to
     /// a look the composer leaves without one.
@@ -931,7 +1086,9 @@ impl Lead {
                 }
                 let (mut fresh, mut reused) = (0u32, 0u8);
                 let most = if free_states() >= 72 { 112 } else { 64 };
-                if states.len() + if spare { 16 } else { 0 } < most {
+                // The two leads share what there is.
+                let others: usize = LEADS.iter().filter(|l| l.index != self.index).map(|l| l.merge_states.lock().map_or(0, |s| s.len())).sum();
+                if states.len() + others + if spare { 16 } else { 0 } < most {
                     (c.alloc)(&mut fresh, &mut reused, 1);
                 }
                 if fresh != 0 && fresh != u32::MAX {
@@ -986,7 +1143,7 @@ impl Lead {
     /// either body (until 2026-12-15 only on the character's own model, so that on Lucia's every
     /// outfit came late again).
     fn makes_ahead(&self) -> bool {
-        self.index == 0 && settings::lucia_clothes() && settings::wardrobe(0) != Wardrobe::Off && (self.body_theirs() || self.wearing())
+        self.clothes_on() && (self.body_theirs() || self.wearing())
     }
 
     /// "Body: theirs": the look to put on a ped of the character's model in place of
@@ -1020,7 +1177,7 @@ impl Lead {
     /// here. `None`: none yet, or the scene asks for another outfit.
     fn theirs_now(&self, appearance: u64) -> Option<u64> {
         let now = self.merge_current.load(Relaxed) as u64;
-        (self.index == 0 && settings::lucia_clothes() && now != 0 && self.made_here(appearance)).then_some(now)
+        (self.clothes_on() && now != 0 && self.made_here(appearance)).then_some(now)
     }
 
     /// Version 15, "body: theirs" with "Lucia's clothes": for a ped of the character's own model,
@@ -1029,7 +1186,7 @@ impl Lead {
     /// or the game asks for its outfit without end, seen 2026-12-14: 148 times in 3 minutes),
     /// `None` not such an outfit (the look picked, as before).
     fn theirs_clothes(&self, appearance: u64, copy: bool) -> Option<Option<u64>> {
-        if self.index != 0 || !settings::lucia_clothes() || appearance < 0x1_0000 {
+        if !self.clothes_on() || appearance < 0x1_0000 {
             return None;
         }
         let kind = mem::u8(appearance as usize + 8)? & 0xf;
@@ -1062,7 +1219,7 @@ impl Lead {
         let ahead = if self.merge_stale.load(Relaxed) {
             None
         } else {
-            AHEAD.lock().ok().and_then(|mut a| a.iter().position(|x| x.0 == filed && x.1 == worn).map(|i| a.remove(i).2))
+            AHEAD[self.index].lock().ok().and_then(|mut a| a.iter().position(|x| x.0 == filed && x.1 == worn).map(|i| a.remove(i).2))
         };
         let look = match ahead {
             Some(look) => {
@@ -1074,7 +1231,7 @@ impl Lead {
             }
             None => {
                 let pieces = look_pieces(appearance)?;
-                let rebuilt = !lucias_body(&pieces);
+                let rebuilt = !self.own_body(&pieces);
                 self.clothes_merged(appearance, rebuilt)?
             }
         };
@@ -1093,6 +1250,41 @@ impl Lead {
         Some(Some(look))
     }
 
+    /// "Put her clothes on again" in the menu: what she wears is put on her once more, as soon as
+    /// its files are in.
+    fn menu(&self) {
+        type Show = Mutex<Option<(usize, std::time::Instant)>>;
+        static SHOW: [Show; settings::LEADS] = [const { Mutex::new(None) }; settings::LEADS];
+        let Ok(mut show) = SHOW[self.index].lock() else { return };
+        let worn = || {
+            let now = self.merge_current.load(Relaxed);
+            if now != 0 && !self.merge_stale.load(Relaxed) { now } else { self.look.load(Relaxed) }
+        };
+        if settings::take_redress(self.index) {
+            let able = local_player() != 0 && self.wearing() && self.body_theirs();
+            if able {
+                let look = worn();
+                if look == self.look.load(Relaxed) {
+                    self.body_asked.store(false, Relaxed);
+                    self.body_files();
+                } else {
+                    hold_look(self.index, look);
+                }
+                *show = Some((look, std::time::Instant::now()));
+            }
+            say(format_args!("menu: {}'s clothes are asked for again: {}", self.name, if able { "put on once their files are in" } else { "not now, themselves or not in the game" }));
+        }
+        let Some((look, since)) = *show else { return };
+        if !look_loaded(look) && since.elapsed() < std::time::Duration::from_secs(10) {
+            return;
+        }
+        *show = None;
+        // Another outfit since: that one stays.
+        if look == worn() && self.wearing() {
+            self.dress_her(look, "the clothes she wears, asked for again in the menu");
+        }
+    }
+
     /// Her ped is dressed in `look`, be she the player or not.
     fn dress_her(&self, look: usize, what: &str) {
         let hers = self.record.load(Relaxed) as u64;
@@ -1108,7 +1300,7 @@ impl Lead {
     /// The event's look, if `appearance` is the outfit she wore before it (see `event`).
     fn event_instead(&self, appearance: u64) -> Option<u64> {
         let pieces = look_pieces(appearance)?;
-        let look = self.event.lock().ok()?.instead(&garments(&pieces), lucias_body(&pieces), std::time::Instant::now(), look_loaded)?;
+        let look = self.event.lock().ok()?.instead(&self.garments(&pieces), self.own_body(&pieces), std::time::Instant::now(), look_loaded)?;
         say(format_args!("{} wears: the outfit before the event's is asked for again: the event's is kept on", self.name));
         Some(look as u64)
     }
@@ -1116,10 +1308,10 @@ impl Lead {
     /// She is dressed in `look`, made here of the outfit `appearance`.
     fn event_dressed(&self, appearance: u64, look: usize) {
         let Some(pieces) = look_pieces(appearance) else { return };
-        let made = self.merge_content.lock().ok().and_then(|c| c.iter().find(|c| c.1 == look).map(|c| garments(&c.0)));
-        let asked = garments(&pieces);
+        let made = self.merge_content.lock().ok().and_then(|c| c.iter().find(|c| c.1 == look).map(|c| self.garments(&c.0)));
+        let asked = self.garments(&pieces);
         if let Ok(mut e) = self.event.lock() {
-            e.dressed(look, asked.clone(), made.unwrap_or(asked), lucias_body(&pieces), std::time::Instant::now());
+            e.dressed(look, asked.clone(), made.unwrap_or(asked), self.own_body(&pieces), std::time::Instant::now());
         }
     }
 
@@ -1139,7 +1331,7 @@ impl Lead {
         if let Ok(mut redo) = self.merge_redo.lock() {
             *redo = None;
         }
-        let_go(ours, false);
+        let_go(self.index, ours, false);
     }
 
     /// "Body: theirs": has the game load the look's files for the character's own model, once
@@ -1184,7 +1376,7 @@ impl Lead {
     /// "Swap places" with Lucia on the character's own model (7.6): the story's own peds of that
     /// character are to be shown as Lucia, on the model they have (the scenes ask for that one).
     fn stands_in(&self) -> bool {
-        self.index == 0 && settings::swap_places() && self.body_theirs() && self.own_look.load(Relaxed) != 0
+        settings::swap_places() && self.body_theirs() && self.own_look.load(Relaxed) != 0
     }
 
     /// Whether a ped of the character's model asked for in `appearance` is the character as
@@ -1268,9 +1460,9 @@ fn swap_in(lead: &Lead, regs: &mut Regs, what: &str, ped: u64) {
 }
 
 /// The story's peds of the character played that are shown as Lucia now.
-static STAND_INS: Mutex<Vec<u64>> = Mutex::new(Vec::new());
+static STAND_INS: [Mutex<Vec<u64>>; settings::LEADS] = [const { Mutex::new(Vec::new()) }; settings::LEADS];
 /// One was just built so: the next copy dressed in Lucia's own look is that one.
-static STAND_IN_BUILT: Mutex<Option<std::time::Instant>> = Mutex::new(None);
+static STAND_IN_BUILT: [Mutex<Option<std::time::Instant>>; settings::LEADS] = [const { Mutex::new(None) }; settings::LEADS];
 
 /// A ped of the character's model (`ped`) is dressed while Lucia has that model: whether it is the
 /// story's own character and has been seen to here, as Lucia in her own default look.
@@ -1279,11 +1471,11 @@ fn stand_in_dressed(lead: &Lead, regs: &mut Regs, copy: bool) -> bool {
         return false;
     }
     let (ped, own) = (regs.rcx, lead.own_look.load(Relaxed) as u64);
-    let Ok(mut all) = STAND_INS.lock() else { return false };
+    let Ok(mut all) = STAND_INS[lead.index].lock() else { return false };
     if copy {
         // A ped just built: whoever had this address before is gone.
         all.retain(|p| *p != ped);
-        let built = STAND_IN_BUILT.lock().ok().and_then(|mut b| if mem::u64(regs.rdx as usize) == mem::u64(own as usize) { b.take() } else { None });
+        let built = STAND_IN_BUILT[lead.index].lock().ok().and_then(|mut b| if mem::u64(regs.rdx as usize) == mem::u64(own as usize) { b.take() } else { None });
         if built.is_some_and(|at| at.elapsed() < std::time::Duration::from_secs(10)) {
             all.push(ped);
             wears_said(lead, "swap places: the story's own character, dressed as Lucia", regs.rdx, ped, regs.ret);
@@ -1307,6 +1499,67 @@ fn stand_in_dressed(lead: &Lead, regs: &mut Regs, copy: bool) -> bool {
         wears_said(lead, "swap places: the story's own character, in an outfit left as it is", regs.rdx, ped, regs.ret);
     }
     one
+}
+
+/// The looks of the character of `key`, each as its pieces. Read once; empty if one cannot be.
+fn looks_of(key: u64) -> Vec<Pieces> {
+    static READ: Mutex<Vec<(u64, Vec<Pieces>)>> = Mutex::new(Vec::new());
+    if let Some(looks) = READ.lock().ok().and_then(|r| r.iter().find(|r| r.0 == key).map(|r| r.1.clone())) {
+        return looks;
+    }
+    let Some(model) = lookup(key) else { return Vec::new() };
+    let filed = mem::u32(model.record + RECORD_WARDROBE).unwrap_or(0);
+    let (mut looks, mut first) = (Vec::new(), None);
+    for i in 0..MOST_LOOKS {
+        let (bytes, under) = look_of(model.number, i);
+        if filed == 0 || under != filed || first == Some(bytes[..4].to_vec()) {
+            break;
+        }
+        first.get_or_insert(bytes[..4].to_vec());
+        let look = Sixteen(bytes);
+        let Some(pieces) = look_pieces(look.0.as_ptr() as u64) else {
+            say(format_args!("look {i} of the character {key:#x} could not be read"));
+            return Vec::new();
+        };
+        // Its files are not in: nothing is known of it yet, and nothing is kept.
+        if pieces.is_empty() {
+            return Vec::new();
+        }
+        looks.push(pieces);
+    }
+    if let (Ok(mut r), false) = (READ.lock(), looks.is_empty()) {
+        r.push((key, looks.clone()));
+    }
+    looks
+}
+
+/// Whether every one of `looks` holds `piece`: a part of the person, not of one look's clothes.
+fn in_every(looks: &[Pieces], piece: u32) -> bool {
+    !looks.is_empty() && looks.iter().all(|l| l.iter().any(|p| p.0 == piece))
+}
+
+/// For an outfit put together on the character of `looks`, another than the one worn now (`worn`):
+/// that character's pieces that are no garments. `None`: not put together on them.
+fn strangers(pieces: &[(u32, u32)], looks: &[Pieces], worn: &[(u32, u32)]) -> Option<Vec<u32>> {
+    let theirs = |c: u32| {
+        !zrox::is_wearable(c)
+            && !worn.iter().any(|w| w.0 == c)
+            && ![&LUCIA_BODY[..], &LUCIA_FACE[..], &LUCIA_SKIN[..]].iter().any(|l| l.contains(&c))
+    };
+    let body: Vec<u32> = looks.first()?.iter().map(|p| p.0).filter(|c| theirs(*c) && in_every(looks, *c)).collect();
+    let held = body.iter().filter(|c| pieces.iter().any(|p| p.0 == **c)).count();
+    if body.len() < 4 || held * 2 < body.len() {
+        return None;
+    }
+    let mut all: Vec<u32> = looks.iter().flatten().map(|p| p.0).filter(|c| theirs(*c)).collect();
+    all.sort_unstable();
+    all.dedup();
+    Some(all)
+}
+
+/// Whether a piece is of Lucia's own body, face or skin.
+pub fn lucias(piece: u32) -> bool {
+    LUCIA_BODY.contains(&piece) || LUCIA_FACE.contains(&piece) || LUCIA_SKIN.contains(&piece)
 }
 
 /// Whether `pieces` hold one of Lucia's own body parts.
@@ -1411,8 +1664,8 @@ fn look_pieces(asked: u64) -> Option<Pieces> {
 }
 
 /// What was read of a look before, if it holds anything. A character's look reads as empty while
-/// their model is not loaded: kept, it left Mandy with no body (2026-12-15 23:53: her own clothes,
-/// put on again without end).
+/// their model is not loaded: kept, it left Mandy with no body when she was picked again (Vicki,
+/// Mandy, Vicki, Mandy in one run, 2026-12-15 23:53: her own clothes, put on again without end).
 fn kept(seen: &[((u32, u32), Option<Pieces>)], look: (u32, u32)) -> Option<Option<Pieces>> {
     seen.iter().find(|s| s.0 == look).map(|s| s.1.clone()).filter(|p| !p.as_ref().is_some_and(|p| p.is_empty()))
 }
@@ -1516,11 +1769,11 @@ const SCENE_READY: usize = 0x04c3_8590;
 const SCENE_READY_PROLOGUE: [u8; 5] = [0x41, 0x57, 0x41, 0x56, 0x56];
 
 /// The collections scene events have asked for, to be looked at on the game's next frames.
-static SCENE_ASKED: Mutex<Vec<(u32, std::time::Instant)>> = Mutex::new(Vec::new());
+static SCENE_ASKED: [Mutex<Vec<(u32, std::time::Instant)>>; settings::LEADS] = [const { Mutex::new(Vec::new()) }; settings::LEADS];
 /// The looks made ahead: (the content hash of the game's outfit, the worn look, ours).
-static AHEAD: Mutex<Vec<(u32, u64, usize)>> = Mutex::new(Vec::new());
+static AHEAD: [Mutex<Vec<(u32, u64, usize)>>; settings::LEADS] = [const { Mutex::new(Vec::new()) }; settings::LEADS];
 /// The looks whose files we asked for and have not let go.
-static HELD: Mutex<Vec<usize>> = Mutex::new(Vec::new());
+static HELD: [Mutex<Vec<usize>>; settings::LEADS] = [const { Mutex::new(Vec::new()) }; settings::LEADS];
 
 fn look_loaded(look: usize) -> bool {
     // SAFETY: the game's own check, on a look of ours that lasts for the session.
@@ -1528,8 +1781,8 @@ fn look_loaded(look: usize) -> bool {
     unsafe { of(look as *const u8) != 0 }
 }
 
-fn hold_look(look: usize) {
-    let Ok(mut held) = HELD.lock() else { return };
+fn hold_look(lead: usize, look: usize) {
+    let Ok(mut held) = HELD[lead].lock() else { return };
     if held.contains(&look) {
         return;
     }
@@ -1543,10 +1796,10 @@ fn hold_look(look: usize) {
 }
 
 /// Lets go of every look held but `worn` and, unless `all`, the ones made ahead.
-fn let_go(worn: usize, all: bool) {
-    let ahead: Vec<usize> = if all { Vec::new() } else { AHEAD.lock().map(|a| a.iter().map(|x| x.2).collect()).unwrap_or_default() };
+fn let_go(lead: usize, worn: usize, all: bool) {
+    let ahead: Vec<usize> = if all { Vec::new() } else { AHEAD[lead].lock().map(|a| a.iter().map(|x| x.2).collect()).unwrap_or_default() };
     let gone: Vec<usize> = {
-        let Ok(mut held) = HELD.lock() else { return };
+        let Ok(mut held) = HELD[lead].lock() else { return };
         let (stay, gone) = held.iter().partition(|l| **l == worn || ahead.contains(l));
         *held = stay;
         gone
@@ -1560,9 +1813,8 @@ fn let_go(worn: usize, all: bool) {
 
 unsafe extern "C" fn scene_ready(regs: *mut Regs) {
     let regs = unsafe { &*regs };
-    let lead = &LEADS[0];
     let event = regs.rcx as usize;
-    if event < 0x1_0000 || !lead.makes_ahead() {
+    if event < 0x1_0000 || !LEADS.iter().any(Lead::makes_ahead) {
         return;
     }
     // By collection, and asked for.
@@ -1574,11 +1826,13 @@ unsafe extern "C" fn scene_ready(regs: *mut Regs) {
     // SAFETY: the game's own lookup, with the argument its scene event gives it a moment later.
     let of: unsafe extern "C" fn(u32) -> u64 = unsafe { std::mem::transmute(at(SCENE_ENTITY)) };
     let ped = unsafe { of(actor) };
-    let record = if lead.body_theirs() { &lead.other_record } else { &lead.record };
-    if ped == 0 || mem::u64(ped as usize + 0x20) != Some(record.load(Relaxed) as u64) {
+    if ped == 0 {
         return;
     }
-    if let Ok(mut asked) = SCENE_ASKED.lock() {
+    let model = mem::u64(ped as usize + 0x20);
+    let of_lead = |l: &&Lead| l.makes_ahead() && model == Some(if l.body_theirs() { &l.other_record } else { &l.record }.load(Relaxed) as u64);
+    let Some(lead) = LEADS.iter().find(of_lead) else { return };
+    if let Ok(mut asked) = SCENE_ASKED[lead.index].lock() {
         if !asked.iter().any(|a| a.0 == handle) && asked.len() < 16 {
             asked.push((handle, std::time::Instant::now()));
         }
@@ -1591,7 +1845,7 @@ fn make_ahead(lead: &Lead) {
         return;
     }
     let ready = {
-        let Ok(mut asked) = SCENE_ASKED.lock() else { return };
+        let Ok(mut asked) = SCENE_ASKED[lead.index].lock() else { return };
         asked.retain(|a| a.1.elapsed() < std::time::Duration::from_secs(20));
         // SAFETY: the game's lookup of a collection by its handle, as its scene event calls it.
         let of: unsafe extern "C" fn(u32) -> u64 = unsafe { std::mem::transmute(at(COLLECTION_OF)) };
@@ -1609,22 +1863,22 @@ fn make_ahead(lead: &Lead) {
     }
     let filed = u32::from_le_bytes([look.0[4], look.0[5], look.0[6], look.0[7]]);
     let worn = mem::u64(lead.look.load(Relaxed)).unwrap_or(0);
-    if filed == 0 || lead.same_content(filed).is_some() || AHEAD.lock().is_ok_and(|a| a.iter().any(|x| x.0 == filed && x.1 == worn)) {
+    if filed == 0 || lead.same_content(filed).is_some() || AHEAD[lead.index].lock().is_ok_and(|a| a.iter().any(|x| x.0 == filed && x.1 == worn)) {
         return;
     }
     // Made before in this session (a scene's outfit again): only its files are asked for.
     let before = lead.merge_made.lock().ok().and_then(|m| m.iter().find(|x| x.0.1 == filed && x.0.2 == worn).map(|x| x.1));
     if let Some(made) = before {
-        if let Ok(mut a) = AHEAD.lock() {
+        if let Ok(mut a) = AHEAD[lead.index].lock() {
             a.push((filed, worn, made));
         }
-        hold_look(made);
-        say(format_args!("ahead: scene outfit filed {filed:#010x}: ours made before, its files asked for"));
+        hold_look(lead.index, made);
+        say(format_args!("ahead: {}'s scene outfit filed {filed:#010x}: ours made before, its files asked for", lead.name));
         return;
     }
     let asked = look.0.as_ptr() as u64;
     let Some(pieces) = look_pieces(asked) else { return };
-    let Some(made) = lead.clothes_merged(asked, !lucias_body(&pieces)) else { return };
+    let Some(made) = lead.clothes_merged(asked, !lead.own_body(&pieces)) else { return };
     let made = made as usize;
     // Not worn yet: kept apart, so that a copy of her for a scene does not take it for what she wears.
     // (On Lucia's own model a copy is always built in what she wears, and the look may be in use.)
@@ -1634,16 +1888,16 @@ fn make_ahead(lead: &Lead) {
         }
     }
     let same = mem::u32(made + 4) == Some(filed);
-    if let Ok(mut a) = AHEAD.lock() {
+    if let Ok(mut a) = AHEAD[lead.index].lock() {
         a.push((filed, worn, made));
         if a.len() > 12 {
             a.remove(0);
         }
     }
     if !same {
-        hold_look(made);
+        hold_look(lead.index, made);
     }
-    say(format_args!("ahead: scene outfit filed {filed:#010x}: {}", if same { "the game's own serves as it is" } else { "ours made, its files asked for" }));
+    say(format_args!("ahead: {}'s scene outfit filed {filed:#010x}: {}", lead.name, if same { "the game's own serves as it is" } else { "ours made, its files asked for" }));
 }
 
 /// Version 19 (2026-12-14): a cutscene makes ready an actor's outfit as "outfit K of the model the
@@ -1676,18 +1930,18 @@ unsafe extern "C" fn scene_parts_model(regs: *mut Regs) {
 
 /// Lucia's model number in the place of `model`, the character's own, for a scene's `outfit`.
 fn scene_model(model: u32, outfit: u32) -> Option<u32> {
-    let lead = &LEADS[0];
-    let number = lead.other_number.load(Relaxed) as u32;
-    if outfit == 0 || !settings::lucia_clothes() || !lead.known() || !lead.body_theirs() || model & NO_MODEL != number {
+    if outfit == 0 {
         return None;
     }
+    let lead = LEADS.iter().find(|l| l.clothes_on() && l.known() && l.body_theirs() && model & NO_MODEL == l.other_number.load(Relaxed) as u32)?;
+    let number = lead.other_number.load(Relaxed) as u32;
     let hers = (0..lead.looks.load(Relaxed)).any(|i| {
         let look = look_of(number, i).0;
         u32::from_le_bytes([look[0], look[1], look[2], look[3]]) == outfit
     });
     static SAID: Mutex<Vec<u32>> = Mutex::new(Vec::new());
     if SAID.lock().is_ok_and(|mut s| !s.contains(&outfit) && s.len() < 1024 && { s.push(outfit); true }) {
-        say(format_args!("scene outfit {outfit:#010x} made ready: {}", if hers { "the character's own, left" } else { "asked of Lucia's model" }));
+        say(format_args!("scene outfit {outfit:#010x} made ready for {}: {}", lead.name, if hers { "the character's own, left" } else { "asked of the lead's own model" }));
     }
     (!hers).then(|| (model & !NO_MODEL) | (lead.number.load(Relaxed) as u32 & NO_MODEL))
 }
@@ -1725,7 +1979,7 @@ unsafe extern "C" fn outfit_entered(regs: *mut Regs) {
             // Version 15: an outfit of Lucia's on the character's own model: her clothes on it.
             match lead.theirs_clothes(regs.rdx, copy) {
                 Some(Some(look)) if copy => {
-                    hold_look(look as usize);
+                    hold_look(lead.index, look as usize);
                     wears_said(lead, "body: theirs: a copy for a scene, in the scene's own outfit", regs.rdx, regs.rcx, regs.ret);
                     regs.rdx = look;
                     return;
@@ -1733,15 +1987,15 @@ unsafe extern "C" fn outfit_entered(regs: *mut Regs) {
                 Some(Some(look)) => {
                     lead.merge_current.store(look as usize, Relaxed);
                     lead.merge_ped.store(regs.rcx, Relaxed);
-                    hold_look(look as usize);
-                    let_go(look as usize, false);
+                    hold_look(lead.index, look as usize);
+                    let_go(lead.index, look as usize, false);
                     // With its files in it is taken now; else as soon as they are (`tick`).
                     // Once more in either case, in the next frame that has them.
                     let loaded = look_loaded(look as usize);
                     if let Ok(mut redo) = lead.merge_redo.lock() {
                         *redo = Some((look as usize, std::time::Instant::now() + std::time::Duration::from_millis(300), 12));
                     }
-                    wears_said(lead, if loaded { "body: theirs: dressed in Lucia's clothes on the character's own model, files in" } else { "body: theirs: dressed in Lucia's clothes on the character's own model, files not in yet" }, regs.rdx, regs.rcx, regs.ret);
+                    wears_said(lead, if loaded { "body: theirs: dressed in the lead's clothes on the character's own model, files in" } else { "body: theirs: dressed in the lead's clothes on the character's own model, files not in yet" }, regs.rdx, regs.rcx, regs.ret);
                     regs.rdx = look;
                     return;
                 }
@@ -1780,14 +2034,14 @@ unsafe extern "C" fn outfit_entered(regs: *mut Regs) {
                 }
                 lead.merge_current.store(look as usize, Relaxed);
                 lead.merge_ped.store(regs.rcx, Relaxed);
-                let was_ahead = AHEAD.lock().is_ok_and(|mut a| {
+                let was_ahead = AHEAD[lead.index].lock().is_ok_and(|mut a| {
                     let n = a.len();
                     a.retain(|x| x.2 != look as usize);
                     a.len() != n
                 });
-                hold_look(look as usize);
-                let_go(look as usize, false);
-                say(format_args!("Lucia wears: that look was {}, its files are {}", if was_ahead { "made ahead" } else { "made now" }, if look_loaded(look as usize) { "in" } else { "not in yet" }));
+                hold_look(lead.index, look as usize);
+                let_go(lead.index, look as usize, false);
+                say(format_args!("{} wears: that look was {}, its files are {}", lead.name, if was_ahead { "made ahead" } else { "made now" }, if look_loaded(look as usize) { "in" } else { "not in yet" }));
                 if let Ok(mut redo) = lead.merge_redo.lock() {
                     *redo = Some((look as usize, std::time::Instant::now() + std::time::Duration::from_millis(300), 12));
                 }
@@ -1852,9 +2106,10 @@ unsafe extern "C" fn dress_called(regs: *mut Regs) {
 const RECORD_IDENTITY: usize = 0x174;
 /// The model's 64-bit key in its record.
 const RECORD_KEY: usize = 0x60;
-/// 0x244 is the group a ped starts in, friend or foe to the others.
-/// The last five came with dodging, which failed with any model but hers (tried by ini,
-/// 2026-12-16): `+0x110`, `+0x114` and `+0x118` name her own set, `lucia`; `+0x11c` is
+/// 0x244 is the group a ped starts in, friend or foe to the others (read in the game 2026-12-16: Petra's
+/// is the guards').
+/// The last five came with dodging, which failed with any model but hers (tried by ini as Petra and as
+/// Mandy, 2026-12-16): `+0x110`, `+0x114` and `+0x118` name her own set, `lucia`; `+0x11c` is
 /// `defaultplayer` with the leads and `default` with everyone else; `+0x10c` is not known. Which of
 /// them it takes was not looked for: all five together are what was seen to work.
 const RECORD_LENT: [usize; 26] = [
@@ -1908,26 +2163,22 @@ fn body_lend(lead: &Lead) {
 }
 
 /// Version 5 (`known`): the game is to take the character's model for Lucia's, or no longer.
-/// Jason's keys are not looked after: he stays himself in this build.
 fn body_known(lead: &Lead, on: bool) {
-    if lead.index != 0 {
-        return;
-    }
     let base = BASE.load(Relaxed);
     // The key as the game compares it: the one in the records themselves.
     let of = |record: usize| mem::u64(record + RECORD_KEY).unwrap_or(0);
     let (own, key) = (of(lead.record.load(Relaxed)), of(lead.other_record.load(Relaxed)));
     let lend = on && settings::lucia_known();
-    if lend && (own != settings::LEAD_KEYS[0] || key == 0) {
+    if lend && (own != settings::LEAD_KEYS[lead.index] || key == 0) {
         say(format_args!("{}: body: theirs: the models' keys are not where they are looked for ({own:#x}, {key:#x}): nothing changed", lead.name));
         return;
     }
-    let done = if lend { known::lend(base, key) } else { known::give_back(base) };
+    let done = if lend { known::lend(base, lead.index, key) } else { known::give_back(base, lead.index) };
     match done {
         Ok(0) => {}
-        Ok(n) if on => say(format_args!("{}: body: theirs: the game takes the character's model for hers now ({n} places of its code)", lead.name)),
-        Ok(n) => say(format_args!("{}: the game knows her by her own model again ({n} places)", lead.name)),
-        Err(e) => say(format_args!("{}: body: theirs: the game does not take the character's model for hers: {e}", lead.name)),
+        Ok(n) if on => say(format_args!("{}: body: theirs: the game takes the character's model for the lead's now ({n} places of its code)", lead.name)),
+        Ok(n) => say(format_args!("{}: the game knows the lead by their own model again ({n} places)", lead.name)),
+        Err(e) => say(format_args!("{}: body: theirs: the game does not take the character's model for the lead's: {e}", lead.name)),
     }
 }
 
@@ -1952,7 +2203,7 @@ unsafe extern "C" fn build_entered(regs: *mut Regs) {
             if lead.as_themselves(regs.rdx) {
                 lead.stand_in_files();
                 wears_said(lead, "swap places: the story's own character, built as Lucia", regs.rdx, 0, regs.ret);
-                if let Ok(mut built) = STAND_IN_BUILT.lock() {
+                if let Ok(mut built) = STAND_IN_BUILT[lead.index].lock() {
                     *built = Some(std::time::Instant::now());
                 }
                 regs.rdx = lead.own_look.load(Relaxed) as u64;
@@ -1986,7 +2237,7 @@ unsafe extern "C" fn build_entered(regs: *mut Regs) {
         regs.rcx = (regs.rcx & !u64::from(NO_MODEL)) | other;
         // Version 15: a copy for a cutscene in the look of Lucia's clothes she wears now.
         let current = lead.merge_current.load(Relaxed) as u64;
-        if lead.index == 0 && settings::lucia_clothes() && current != 0 && !lead.merge_stale.load(Relaxed) {
+        if lead.clothes_on() && current != 0 && !lead.merge_stale.load(Relaxed) {
             regs.rdx = current;
         } else if look != 0 {
             regs.rdx = look;
@@ -1994,7 +2245,7 @@ unsafe extern "C" fn build_entered(regs: *mut Regs) {
         return;
     }
     let current = lead.merge_current.load(Relaxed) as u64;
-    if wearing && current != 0 && lead.index == 0 && settings::lucia_clothes() && !lead.merge_stale.load(Relaxed) {
+    if wearing && current != 0 && lead.clothes_on() && !lead.merge_stale.load(Relaxed) {
         wears_said(lead, "built in the Lucia's-clothes look she wears now (a copy of her, for a cutscene)", regs.rdx, 0, regs.ret);
         regs.rdx = current;
         return;
@@ -2014,11 +2265,13 @@ unsafe extern "C" fn create_entered(_regs: *mut Regs) {
     if IN_TICK.load(Relaxed) {
         return;
     }
-    // Who Lucia is changes here; the every-frame hook has nothing to do about it.
+    // Who the two are changes here; the every-frame hook has nothing to do about it.
     settings::session_starts();
-    if let Ok(mut seen) = LEADS[0].seen.lock() {
-        let key = settings::character(0).key;
-        *seen = Some((key, settings::look(0), settings::restore() || key == 0));
+    for lead in &LEADS {
+        if let Ok(mut seen) = lead.seen.lock() {
+            let key = settings::character(lead.index).key;
+            *seen = Some((key, settings::look(lead.index), settings::restore() || key == 0));
+        }
     }
     for lead in &LEADS {
         // Asked for at once, and again when the lead's ped is built (`files_this_session`):
@@ -2035,12 +2288,12 @@ unsafe extern "C" fn create_entered(_regs: *mut Regs) {
         }
         lead.loaded.store(false, Relaxed);
         // Lucia's clothes: the made look went with the session before too.
-        if lead.index == 0 && !lead.merge_stale.load(Relaxed) {
-            let_go(0, true);
-            if let Ok(mut a) = AHEAD.lock() {
+        if !lead.merge_stale.load(Relaxed) {
+            let_go(lead.index, 0, true);
+            if let Ok(mut a) = AHEAD[lead.index].lock() {
                 a.clear();
             }
-            if let Ok(mut s) = SCENE_ASKED.lock() {
+            if let Ok(mut s) = SCENE_ASKED[lead.index].lock() {
                 s.clear();
             }
             if let Ok(mut redo) = lead.merge_redo.lock() {
@@ -2049,7 +2302,7 @@ unsafe extern "C" fn create_entered(_regs: *mut Regs) {
         }
         lead.merge_stale.store(true, Relaxed);
         lead.merge_current.store(0, Relaxed);
-        let picked = lead.wearing_pieces.lock().map(|p| garments(&p)).unwrap_or_default();
+        let picked = lead.wearing_pieces.lock().map(|p| lead.garments(&p)).unwrap_or_default();
         if let Ok(mut e) = lead.event.lock() {
             e.starts(picked);
         }
@@ -2066,11 +2319,13 @@ unsafe extern "C" fn create_entered(_regs: *mut Regs) {
     if let Ok(mut last) = WEARS_LAST.lock() {
         *last = None;
     }
-    if let Ok(mut all) = STAND_INS.lock() {
-        all.clear();
-    }
-    if let Ok(mut built) = STAND_IN_BUILT.lock() {
-        *built = None;
+    for lead in 0..settings::LEADS {
+        if let Ok(mut all) = STAND_INS[lead].lock() {
+            all.clear();
+        }
+        if let Ok(mut built) = STAND_IN_BUILT[lead].lock() {
+            *built = None;
+        }
     }
     if let Ok(mut seen) = PIECES_SEEN.lock() {
         seen.clear();
@@ -2144,13 +2399,18 @@ unsafe extern "C" fn tick(_regs: *mut Regs) {
             }
         }
     }
+    LEADS.iter().for_each(Lead::menu);
     crate::called::frame(false);
+    crate::letters::frame();
     IN_TICK.store(false, Relaxed);
 }
 
 /// Places the hooks, all at once with the game's other threads held.
 pub fn install(base: usize) -> Result<(), String> {
     BASE.store(base, Relaxed);
+    if !slots::install(base) {
+        say(format_args!("the game's lookup of a piece is not as expected: only Mandy's body is known"));
+    }
     let mut patches: Vec<Patch> = vec![
         hook::hook_entry(base + APPLY_OUTFIT, &APPLY_OUTFIT_PROLOGUE, outfit_entered, "dress hook")?,
         hook::hook_entry(base + BUILD_PED, &BUILD_PED_PROLOGUE, build_entered, "build hook")?,
@@ -2170,6 +2430,7 @@ pub fn install(base: usize) -> Result<(), String> {
     hook::write_live(&patches)?;
     say(format_args!("{} hooks placed (dress, build, repeat filter, session, every frame)", patches.len()));
     crate::called::install(base);
+    crate::letters::install(base);
     Ok(())
 }
 
@@ -2202,6 +2463,7 @@ mod tests {
         list.iter().map(|c| (*c, 0x44e2_1c90)).collect()
     }
 
+    /// Mandy's look read while her model was not loaded is read again when she is picked.
     /// One lent twice would go back as Lucia's: the second time hers is what is found there.
     #[test]
     fn each_word_is_lent_once() {
@@ -2215,7 +2477,6 @@ mod tests {
         assert!([RECORD_KEY, RECORD_WARDROBE, 0x22c].iter().all(|off| !all.contains(off)));
     }
 
-    /// Mandy's look read while her model was not loaded is read again when she is picked.
     #[test]
     fn an_empty_read_is_not_kept() {
         let mandy = (0xefe7_506b, 0xd7c0_cdff);
@@ -2223,5 +2484,27 @@ mod tests {
         assert_eq!(kept(&[], mandy), None);
         assert_eq!(kept(&[(mandy, Some(of(&[0xda41_b1ae])))], mandy), Some(Some(of(&[0xda41_b1ae]))));
         assert_eq!(kept(&[(mandy, None)], mandy), Some(None));
+    }
+
+    /// A save made as Mandy, loaded with another partner: Mandy's body is left out, the story's
+    /// clothes stay; an outfit on the partner's own body, or on Lucia's, is nobody else's.
+    #[test]
+    fn another_partners_body() {
+        let shared = 0x72c8_3830;
+        let hair = 0x7733_f39e;
+        let jeans = LUCIA_DAILY[2].0;
+        let mut looks = vec![of(&MANDY_BODY), of(&MANDY_BODY)];
+        looks[0].push((0x9a93_3fc0, 0x44e2_1c90));
+        let worn = of(&[shared, 0x614a_8cef, 0xce4d_ee0e, 0xb6eb_5ca8]);
+        let mut save = of(&MANDY_BODY);
+        save.retain(|p| p.0 != hair);
+        save.extend(of(&[jeans, 0x9a93_3fc0]));
+        let person = strangers(&save, &looks, &worn).unwrap();
+        // (Two of them are in Lucia's face too, left out with it.)
+        save.retain(|p| !person.contains(&p.0) && !LUCIA_FACE.contains(&p.0) || p.0 == shared);
+        assert_eq!(save.iter().map(|p| p.0).collect::<Vec<_>>(), [shared, jeans]);
+        assert!(strangers(&of(&[shared, 0x614a_8cef, 0xce4d_ee0e, jeans]), &looks, &worn).is_none());
+        assert!(strangers(&of(&LUCIA_BODY), &looks, &worn).is_none());
+        assert!(strangers(&save, &[], &worn).is_none());
     }
 }

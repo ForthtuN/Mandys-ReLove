@@ -1,4 +1,4 @@
-//! Lucia and Mandy change places on the game's screens: their names in the game's texts
+//! Lucia and the partner played, and Jason and the man played, change places on the game's screens: their names in the game's texts
 //! and their pictures in the phone.
 //!
 //! The name: every text of the game is an entry found by a hash, and the entry points to its words.
@@ -16,7 +16,7 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering::Relaxed};
 
 use crate::hook::{self, Patch, Regs};
-use crate::{mem, roster, settings, wears::say};
+use crate::{men, mem, people, roster, settings, wears::say};
 
 /// The texts' lock, its two routines, and the routine that finds a text's entry. All from VISE
 /// 0.4.0's description of this build and read in the game's "does this text exist" (0x1cd5270).
@@ -57,28 +57,39 @@ const NO_HANDLE: u32 = 0x8000_0000;
 /// The names, as the game's own characters' texts have them.
 const LUCIAS_NAME: u32 = 0x18cb_2583;
 const MANDYS_NAME: u32 = 0x2cf6_1041;
+const VICKIS_NAME: u32 = 0xee41_9864;
 
-/// The pictures, as the game's list of contacts has them (read 2026-12-16): Lucia's is a cartoon face,
-/// Mandy has only her photo. Lucia's photo is `contact_lucia` (in a message of the story).
+/// The pictures, as the game's list of contacts has them (read 2026-12-16): Lucia's and Vicki's are
+/// cartoon faces, Mandy has only her photo. The photos of Lucia and Vicki are `contact_lucia` (in a
+/// message of the story) and `contact_vicki`.
 const LUCIA: u64 = 0x3a05_722d_58c8_1772;
 const LUCIA_PHOTO: u64 = 0x36ee_9397_ef89_c669;
 const MANDY_PHOTO: u64 = 0x7027_4b59_cd28_5231;
+const VICKI: u64 = 0x7d68_b243_a5c4_fe94;
+const VICKI_PHOTO: u64 = 0x9fa9_6a34_6534_3c0d;
+/// `sm_avatar_vicki`, in the phone's social network.
+const VICKI_AVATAR: u64 = 0x656e_a71a_b8a6_8372;
 
-/// What is shown for what. Mandy's one photo stands for both of Lucia's.
+/// What is shown for what with each partner. Mandy's one photo stands for both of Lucia's.
 const WITH_MANDY: [(u64, u64); 3] = [(LUCIA, MANDY_PHOTO), (LUCIA_PHOTO, MANDY_PHOTO), (MANDY_PHOTO, LUCIA)];
+const WITH_VICKI: [(u64, u64); 5] = [(LUCIA, VICKI), (VICKI, LUCIA), (LUCIA_PHOTO, VICKI_PHOTO), (VICKI_PHOTO, LUCIA_PHOTO), (VICKI_AVATAR, LUCIA_PHOTO)];
 
 /// No picture has this key.
 const NOTHING: u64 = u64::MAX;
 /// The pairs as our code in `FIND_PICTURE` reads them: the key asked for, the key to look for.
-static PAIRS: [AtomicU64; 6] = [const { AtomicU64::new(NOTHING) }; 6];
+static PAIRS: [AtomicU64; 14] = [const { AtomicU64::new(NOTHING) }; 14];
+
+/// Messages of Jason's and Lucia's that call Vicki "vic": only there is it her name.
+const SHORT: [u32; 6] = [0x277940c2, 0x3d3cf5e0, 0x6ce10248, 0x88a6c1e0, 0x9c65aa9d, 0xdb973296];
 
 /// How many texts are looked at in a frame: all of them in about a second and a half.
-const A_FRAME: usize = 8;
+const A_FRAME: usize = 16;
 
 static BASE: AtomicUsize = AtomicUsize::new(0);
 static NAMES_ON: AtomicBool = AtomicBool::new(false);
-/// Who has changed places with Lucia; 0: nobody.
-static WHOSE: AtomicU64 = AtomicU64::new(0);
+/// Who has changed places with Lucia and who with Jason; 0: nobody.
+type Keys = [u64; settings::LEADS];
+static WHOSE: [AtomicU64; settings::LEADS] = [AtomicU64::new(0), AtomicU64::new(0)];
 static PICTURES_SAID: AtomicU64 = AtomicU64::new(0);
 /// VISE calls us in every frame: the mod's own hook, which runs far less often, need not.
 static BY_VISE: AtomicBool = AtomicBool::new(false);
@@ -88,25 +99,51 @@ static NAMES: Mutex<Option<Names>> = Mutex::new(None);
 struct Put {
     ours: usize,
     theirs: usize,
-    key: u64,
+    keys: Keys,
 }
 
 #[derive(Default)]
 struct Names {
     at: usize,
-    key: u64,
-    /// Lucia's name and the partner's, in the game's language; `None` until both are read.
-    names: Option<(String, String)>,
+    keys: Keys,
+    /// The texts looked after with these two: those that name any of them, and those still changed for
+    /// the ones before.
+    all: Vec<u32>,
+    /// Each lead's name and that of who has changed places with them, in the game's language; `None`
+    /// with nobody, and until both are read.
+    names: [Option<(String, String)>; settings::LEADS],
     put: HashMap<u32, Put>,
     /// What was made of a text, so that it is made once: the words it was made from, and ours.
-    made: HashMap<(u32, u64), (String, usize)>,
+    made: HashMap<(u32, Keys), (String, usize)>,
     changed: usize,
-    said: Option<(u64, usize)>,
+    said: Option<(Keys, usize)>,
 }
 
-/// What is shown for what with `key` in Lucia's place.
-fn shown_with(key: u64) -> &'static [(u64, u64)] {
-    if key == roster::MANDY { &WITH_MANDY } else { &[] }
+fn pairs_of(key: u64) -> &'static [(u64, u64)] {
+    match key {
+        roster::MANDY => &WITH_MANDY,
+        roster::VICKI => &WITH_VICKI,
+        _ => &[],
+    }
+}
+
+/// What is shown for what with these two. Lucia's partners of `people.rs` have their contact's
+/// picture, which stands for both of Lucia's, and some another one.
+fn shown_with(keys: Keys) -> Vec<(u64, u64)> {
+    let mut all = with_lucia(keys[0]);
+    if let Some(m) = men::of(keys[1]) {
+        all.extend([(men::JASONS_PICTURE, m.picture), (m.picture, men::JASONS_PICTURE)]);
+    }
+    all
+}
+
+fn with_lucia(key: u64) -> Vec<(u64, u64)> {
+    let Some(p) = people::of(key) else { return pairs_of(key).to_vec() };
+    let mut all = vec![(LUCIA, p.picture), (LUCIA_PHOTO, p.picture), (p.picture, LUCIA)];
+    if p.other_picture != 0 {
+        all.push((p.other_picture, LUCIA_PHOTO));
+    }
+    all
 }
 
 /// Our code before `FIND_PICTURE`: the key in `rcx` is looked up in `pairs` and changed. Only `rax`
@@ -132,23 +169,49 @@ fn given_for(asked: u64) -> u64 {
     PAIRS.chunks(2).find(|p| p[0].load(Relaxed) == asked).map_or(asked, |p| p[1].load(Relaxed))
 }
 
-/// Who has changed places with Lucia from here on.
-fn pictures(key: u64) {
-    if WHOSE.swap(key, Relaxed) == key {
+/// Who has changed places with the two from here on.
+fn pictures(keys: Keys) {
+    if (0..settings::LEADS).all(|i| WHOSE[i].load(Relaxed) == keys[i]) {
         return;
     }
+    (0..settings::LEADS).for_each(|i| WHOSE[i].store(keys[i], Relaxed));
     for pair in PAIRS.chunks(2) {
         pair[0].store(NOTHING, Relaxed);
     }
-    for (pair, (asked, given)) in PAIRS.chunks(2).zip(shown_with(key)) {
-        pair[1].store(*given, Relaxed);
-        pair[0].store(*asked, Relaxed);
+    for (pair, (asked, given)) in PAIRS.chunks(2).zip(shown_with(keys)) {
+        pair[1].store(given, Relaxed);
+        pair[0].store(asked, Relaxed);
     }
 }
 
-/// Lucia's short names to look for in a text, in the language of her name. Mandy has none.
-fn shorts(label: u32, lucia: &str) -> &'static [&'static str] {
-    match lucia {
+fn name_of(key: u64) -> Option<u32> {
+    match key {
+        roster::MANDY => Some(MANDYS_NAME),
+        roster::VICKI => Some(VICKIS_NAME),
+        _ => None,
+    }
+}
+
+/// The texts that name a partner of `people.rs` alone, looked at after those of `NAMED`.
+fn named_too(key: u64) -> &'static [u32] {
+    people::of(key).map_or(&[], |p| p.named)
+}
+
+/// All the texts that name one of these two or the lead they are in the place of, each once.
+fn texts(keys: Keys) -> Vec<u32> {
+    let mut all = NAMED.to_vec();
+    all.extend(named_too(keys[0]));
+    if let Some(m) = men::of(keys[1]) {
+        all.extend(men::JASONS.iter().chain(m.named));
+    }
+    all.sort_unstable();
+    all.dedup();
+    all
+}
+
+/// The short names to look for in a text: Lucia's, in the language of her name, and the partner's.
+fn shorts(key: u64, label: u32, lucia: &str) -> [&'static [&'static str]; 2] {
+    let hers: &[&str] = match lucia {
         _ if LU.binary_search(&label).is_err() => &[],
         "Лусия" => &["Лу"],
         "ルシア" => &["ルー"],
@@ -156,12 +219,18 @@ fn shorts(label: u32, lucia: &str) -> &'static [&'static str] {
         "露西亞" => &["小露"],
         "露西娅" => &["露"],
         _ => &["Lu"],
-    }
+    };
+    let theirs: &[&str] = match people::of(key) {
+        Some(p) if p.by_short.contains(&label) => p.shorts,
+        None if key == roster::VICKI && SHORT.contains(&label) => &["Vick", "Vic"],
+        _ => &[],
+    };
+    [hers, theirs]
 }
 
-/// `words` with the two names changed over; `None` when neither is in them. `shorts`:
-/// what else Lucia is called in them.
-fn renamed(words: &str, lucia: &str, partner: &str, shorts: &[&str]) -> Option<String> {
+/// `words` with the two names changed over; `None` when neither is in them. `short`: the partner is
+/// called "vic" in them.
+fn renamed(words: &str, lucia: &str, partner: &str, shorts: [&[&str]; 2]) -> Option<String> {
     if lucia.is_empty() || partner.is_empty() || words.contains("~sl:") {
         return None;
     }
@@ -174,7 +243,14 @@ fn renamed(words: &str, lucia: &str, partner: &str, shorts: &[&str]) -> Option<S
     const MARKS: [[char; 3]; 2] = [['\u{f8f0}', '\u{f8f1}', '\u{f8f2}'], ['\u{f8f3}', '\u{f8f4}', '\u{f8f5}']];
     for (who, names) in [&hers, &theirs].into_iter().enumerate() {
         // As it is written. ("Garcia" in Japanese ends in "Lucia".)
-        out = replaced(&out, &names[0], &MARKS[who][0].to_string(), |before, _| before != Some('ガ'));
+        // A name as short as Kat begins other words ("Katzenstreu"): after it only a German genitive.
+        let short = names[0].is_ascii() && names[0].len() < 4;
+        // Cal, in Japanese and Korean, is a part of many words: only where it stands by itself.
+        let kana = |c: Option<char>| c.is_some_and(|c| ('\u{30a1}'..='\u{30fc}').contains(&c) && c != '\u{30fb}');
+        let hangul = |c: Option<char>| c.is_some_and(|c| ('\u{ac00}'..='\u{d7a3}').contains(&c));
+        let first = names[0].chars().next();
+        let (tiny_kana, tiny_hangul) = (kana(first) && names[0].chars().count() < 3, hangul(first) && names[0].chars().count() < 2);
+        out = replaced(&out, &names[0], &MARKS[who][0].to_string(), |before, after| before != Some('ガ') && !(tiny_kana && (kana(before) || kana(after))) && !(tiny_hangul && hangul(before)) && !(short && after.is_some_and(|c| c.is_alphabetic() && c != 's')));
         // In capitals and in small letters only as a word of its own: ~BLIP_PICKER_LUCIA~ is an icon.
         for form in 1..3 {
             if names[form] != names[0] {
@@ -182,11 +258,13 @@ fn renamed(words: &str, lucia: &str, partner: &str, shorts: &[&str]) -> Option<S
             }
         }
     }
-    for name in shorts {
-        // Japanese, Korean and Chinese are written on without a space: there the text is enough.
-        let apart = name.chars().all(|c| c < '\u{500}');
-        for (form, name) in forms(name).iter().enumerate() {
-            out = replaced(&out, name, &MARKS[0][form].to_string(), |before, after| !apart || alone(before) && alone(after));
+    for (who, names) in shorts.into_iter().enumerate() {
+        for name in names {
+            // Japanese, Korean and Chinese are written on without a space: there the text is enough.
+            let apart = name.chars().all(|c| c < '\u{500}');
+            for (form, name) in forms(name).iter().enumerate() {
+                out = replaced(&out, name, &MARKS[who][form].to_string(), |before, after| !apart || alone(before) && alone(after));
+            }
         }
     }
     for (who, names) in [&theirs, &hers].into_iter().enumerate() {
@@ -253,27 +331,39 @@ impl Names {
         let Some(now) = mem::u64(entry + 8).map(|w| w as usize) else { return };
         let ours = self.put.get(&label).filter(|p| p.ours == now);
         if let Some(p) = ours {
-            if p.key == self.key {
+            if p.keys == self.keys {
                 self.changed += 1;
                 return;
             }
         }
         let theirs = ours.map_or(now, |p| p.theirs);
-        let new = self.names.as_ref().and_then(|(lucia, partner)| {
-            let words = words_at(theirs)?;
-            match self.made.get(&(label, self.key)) {
+        let new = if self.names.iter().all(Option::is_none) {
+            None
+        } else {
+            words_at(theirs).and_then(|words| match self.made.get(&(label, self.keys)) {
                 Some((from, made)) if *from == words => Some(*made),
                 _ => {
-                    let made = std::ffi::CString::new(renamed(&words, lucia, partner, shorts(label, lucia))?).ok()?.into_raw() as usize;
-                    self.made.insert((label, self.key), (words, made));
+                    // One pair after the other: no name is in both.
+                    let mut now = None;
+                    for (lead, names) in self.names.iter().enumerate() {
+                        let Some((own, other)) = names else { continue };
+                        // Only where it is known to be his name: "Cal" is a calibre too.
+                        if lead == 1 && men::JASONS.binary_search(&label).is_err() && !men::of(self.keys[1]).is_some_and(|m| m.named.binary_search(&label).is_ok()) {
+                            continue;
+                        }
+                        let short: [&[&str]; 2] = if lead == 0 { shorts(self.keys[0], label, own) } else { [&[], &[]] };
+                        now = renamed(now.as_deref().unwrap_or(&words), own, other, short).or(now);
+                    }
+                    let made = std::ffi::CString::new(now?).ok()?.into_raw() as usize;
+                    self.made.insert((label, self.keys), (words, made));
                     Some(made)
                 }
-            }
-        });
+            })
+        };
         match new {
             Some(new) => {
                 if mem::write_u64(entry + 8, new as u64) {
-                    self.put.insert(label, Put { ours: new, theirs, key: self.key });
+                    self.put.insert(label, Put { ours: new, theirs, keys: self.keys });
                     self.changed += 1;
                 }
             }
@@ -287,38 +377,52 @@ impl Names {
     }
 
     /// Some of the texts, again and again: the game lets go of its texts and loads them anew.
-    unsafe fn frame(&mut self, base: usize, key: u64) {
-        if key != self.key {
-            self.key = key;
-            self.names = None;
+    unsafe fn frame(&mut self, base: usize, keys: Keys) {
+        if keys != self.keys || self.all.is_empty() {
+            self.keys = keys;
+            self.names = [None, None];
             self.at = 0;
+            self.all = texts(keys);
+            // Those of the ones before have their own words back.
+            let more: Vec<u32> = self.put.keys().filter(|l| self.all.binary_search(l).is_err()).copied().collect();
+            self.all.extend(more);
         }
         // SAFETY: the two routines named above, called as the game calls them, on its own thread.
         let lock: unsafe extern "C" fn(usize) = unsafe { std::mem::transmute(base + LOCK) };
         let unlock: unsafe extern "C" fn(usize) = unsafe { std::mem::transmute(base + UNLOCK) };
         unsafe { lock(base + TEXT_LOCK) };
-        let total = NAMED.len();
         if self.at == 0 {
             self.changed = 0;
             // Read again each time around: the language can be changed in the settings.
-            self.names = if key == roster::MANDY {
-                unsafe { self.own_words(base, LUCIAS_NAME).zip(self.own_words(base, MANDYS_NAME)) }
-            } else {
-                None
+            let lucia = unsafe { self.own_words(base, LUCIAS_NAME) };
+            self.names = match &lucia {
+                None => [None, None],
+                Some(lucia) => {
+                    let partner = match people::of(keys[0]) {
+                        Some(p) => Some(p.called(lucia).to_string()),
+                        None => name_of(keys[0]).and_then(|label| unsafe { self.own_words(base, label) }),
+                    };
+                    let man = men::of(keys[1]).map(|m| m.called(lucia));
+                    [partner.map(|p| (lucia.clone(), p)), man.map(|(jason, his)| (jason.to_string(), his.to_string()))]
+                }
             };
         }
-        for label in NAMED.iter().skip(self.at).take(A_FRAME) {
-            unsafe { self.look_at(base, *label) };
+        let end = (self.at + A_FRAME).min(self.all.len());
+        for i in self.at..end {
+            let label = self.all[i];
+            unsafe { self.look_at(base, label) };
         }
         unsafe { unlock(base + TEXT_LOCK) };
-        self.at += A_FRAME;
-        if self.at >= total {
+        self.at = end;
+        if self.at >= self.all.len() {
             self.at = 0;
-            if self.said != Some((key, self.changed)) {
-                self.said = Some((key, self.changed));
-                match &self.names {
-                    Some((lucia, partner)) => say(format_args!("names: {lucia} and {partner} have changed places in {} of the game's {} texts", self.changed, total)),
-                    None => say(format_args!("names: the game's own ({} of ours left)", self.put.len())),
+            if self.said != Some((keys, self.changed)) {
+                self.said = Some((keys, self.changed));
+                let who: Vec<String> = self.names.iter().flatten().map(|(own, other)| format!("{own} and {other}")).collect();
+                if who.is_empty() {
+                    say(format_args!("names: the game's own ({} of ours left)", self.put.len()));
+                } else {
+                    say(format_args!("names: {} have changed places in {} of the game's {} texts", who.join(", "), self.changed, self.all.len()));
                 }
             }
         }
@@ -335,35 +439,37 @@ pub fn frame(by_vise: bool) {
     if BASE.load(Relaxed) == 0 {
         return;
     }
-    let key = if settings::restore() || !settings::swap_places() { 0 } else { settings::character(0).key };
-    pictures(key);
+    crate::letters::frame();
+    let keys = if settings::restore() || !settings::swap_places() { [0; settings::LEADS] } else { [settings::character(0).key, settings::character(1).key] };
+    pictures(keys);
     if !NAMES_ON.load(Relaxed) {
         return;
     }
     if let Ok(mut names) = NAMES.lock() {
         // SAFETY: the routines' code was checked in `install`.
         let names = names.get_or_insert_with(Names::default);
-        unsafe { names.frame(BASE.load(Relaxed), key) };
+        unsafe { names.frame(BASE.load(Relaxed), keys) };
         // Before that the game may not be ready to be asked for anything.
-        if names.names.is_none() || !KEEP_ON.load(Relaxed) {
+        if names.names.iter().all(Option::is_none) || !KEEP_ON.load(Relaxed) {
             return;
         }
     }
     if let Ok(mut kept) = KEPT.lock() {
         // SAFETY: as above.
-        unsafe { kept.get_or_insert_with(Kept::default).frame(BASE.load(Relaxed), key) };
+        unsafe { kept.get_or_insert_with(Kept::default).frame(BASE.load(Relaxed), keys) };
     }
 }
 
 /// The pictures given with the partner, asked for by the mod and kept in memory: what it asked for and
-/// the game's handles. A frame's picture stays in memory by the key it was asked by: what was loaded
-/// before the two changed places would be the wrong one.
+/// the game's handles. A frame's picture stays in memory by the key it was asked by: after a change of
+/// partner with the game open, the partner before was what had been loaded, and the new one's picture
+/// never was (seen 2026-12-16 with version 8).
 #[derive(Default)]
 struct Kept {
-    key: u64,
+    keys: Keys,
     /// A picture, its handle, and whether it has been seen in memory.
     all: Vec<(u64, u32, bool)>,
-    /// The pictures of the two that a screen asked for, for the log.
+    /// The pictures of the people here that a screen asked for with this partner, for the log.
     seen: Vec<u64>,
     turn: u32,
 }
@@ -372,13 +478,13 @@ static KEPT: Mutex<Option<Kept>> = Mutex::new(None);
 static KEEP_ON: AtomicBool = AtomicBool::new(false);
 
 impl Kept {
-    /// Once a session goes on (`key`'s names are there), on the game's thread.
-    unsafe fn frame(&mut self, base: usize, key: u64) {
-        if key != self.key {
-            self.key = key;
+    /// Once a session goes on (the names are there), on the game's thread.
+    unsafe fn frame(&mut self, base: usize, keys: Keys) {
+        if keys != self.keys {
+            self.keys = keys;
             self.seen.clear();
             self.turn = 0;
-            for &(_, picture) in shown_with(key) {
+            for (_, picture) in shown_with(keys) {
                 if !self.all.iter().any(|k| k.0 == picture) {
                     self.all.push((picture, unsafe { load(base, picture) }, false));
                 }
@@ -402,7 +508,7 @@ impl Kept {
                 }
             }
         }
-        for picture in PICTURES {
+        for picture in everyones() {
             if !self.seen.contains(&picture) && on_screen(base + ON_SCREEN, picture) {
                 self.seen.push(picture);
                 let given = given_for(picture);
@@ -445,14 +551,18 @@ fn on_screen(table: usize, picture: u64) -> bool {
     false
 }
 
-/// The pictures of the two.
-const PICTURES: [u64; 3] = [LUCIA, LUCIA_PHOTO, MANDY_PHOTO];
+/// The pictures of Lucia and of everyone who can take her place.
+fn everyones() -> impl Iterator<Item = u64> {
+    [LUCIA, LUCIA_PHOTO, MANDY_PHOTO, VICKI, VICKI_PHOTO, VICKI_AVATAR, men::JASONS_PICTURE].into_iter().chain(people::ALL.iter().flat_map(|p| [p.picture, p.other_picture])).chain(men::ALL.iter().map(|m| m.picture)).filter(|p| *p != 0)
+}
 
 fn whose(picture: u64) -> &'static str {
     match picture {
         LUCIA | LUCIA_PHOTO => "Lucia",
+        men::JASONS_PICTURE => "Jason",
         MANDY_PHOTO => "Mandy",
-        _ => "another",
+        VICKI | VICKI_PHOTO | VICKI_AVATAR => "Vicki",
+        _ => people::ALL.iter().find(|p| p.picture == picture || p.other_picture == picture).map(|p| p.name).or_else(|| men::ALL.iter().find(|m| m.picture == picture).map(|m| m.name)).unwrap_or("another"),
     }
 }
 
@@ -574,8 +684,7 @@ fn patches(base: usize) -> Result<Vec<Patch>, String> {
 }
 
 /// The texts that name Lucia, Mandy or Vicki in one of the game's 13 languages (read 2026-12-16 from 1.0.2.1),
-/// without the spoken ones, the St. Lucia lighthouse and Mandy Moore. Those of Vicki alone are left as
-/// they are.
+/// without the spoken ones, the St. Lucia lighthouse and Mandy Moore.
 #[rustfmt::skip]
 const NAMED: &[u32] = &[
     0x0001_768b, 0x000d_a605, 0x0082_ec87, 0x0087_a099, 0x00c4_7de7, 0x0131_312f, 0x01e6_79b2, 0x020f_6b85, 0x0277_24df, 0x02ac_22df, 0x0307_527a, 0x032a_64e9,
@@ -691,7 +800,7 @@ pub(crate) const CALLS: [(usize, usize); 7] = [
 mod tests {
     use super::*;
 
-    const NONE: &[&str] = &[];
+    const NONE: [&[&str]; 2] = [&[], &[]];
 
     #[test]
     fn radio_name_compat() {
@@ -729,7 +838,7 @@ mod tests {
         assert_eq!(m("~BLIP_PICKER_LUCIA~ Wardrobe"), None);
         assert_eq!(m("~sl:0.0:3.6~Lucia. Lucia..."), None);
         assert_eq!(m("Jason"), None);
-        assert_eq!(renamed("Pídele a Lucía que conduzca.", "Lucía", "Mandy", NONE).as_deref(), Some("Pídele a Mandy que conduzca."));
+        assert_eq!(renamed("Pídele a Lucía que conduzca.", "Lucía", "Vicki", NONE).as_deref(), Some("Pídele a Vicki que conduzca."));
         assert_eq!(renamed("ルシアと話す", "ルシア", "マンディ", NONE).as_deref(), Some("マンディと話す"));
         assert_eq!(renamed("ガルシア", "ルシア", "マンディ", NONE), None);
         assert_eq!(renamed("Lucia", "", "Mandy", NONE), None);
@@ -737,13 +846,22 @@ mod tests {
 
     #[test]
     fn the_two_change_places() {
-        let m = |words| renamed(words, "Lucia", "Mandy", NONE);
-        assert_eq!(m("Follow ~o~Mandy~s~").as_deref(), Some("Follow ~o~Lucia~s~"));
-        assert_eq!(m("Lucia meets Mandy, a friend").as_deref(), Some("Mandy meets Lucia, a friend"));
-        assert_eq!(m("Vicki"), None);
+        let v = |words, short| renamed(words, "Lucia", "Vicki", if short { [&[], &["Vick", "Vic"]] } else { NONE });
+        assert_eq!(renamed("Follow ~o~Mandy~s~", "Lucia", "Mandy", NONE).as_deref(), Some("Follow ~o~Lucia~s~"));
+        assert_eq!(v("Lucia meets Vicki, a dancer", false).as_deref(), Some("Vicki meets Lucia, a dancer"));
+        assert_eq!(v("Delights~n~VICKI~n~", false).as_deref(), Some("Delights~n~LUCIA~n~"));
+        assert_eq!(v("thanks vic. see u around?", true).as_deref(), Some("thanks lucia. see u around?"));
+        assert_eq!(v("Just saw Moses. Thx Vic.", true).as_deref(), Some("Just saw Moses. Thx Lucia."));
+        assert_eq!(v("u manager Vick", true).as_deref(), Some("u manager Lucia"));
+        assert_eq!(v("victim", true), None);
+        assert_eq!(v("Vic", false), None);
+        assert_eq!(v("Mandy", false), None);
+        let k = |words| renamed(words, "Lucia", "Kat", NONE);
+        assert_eq!(k("Lucia, Katzenstreu").as_deref(), Some("Kat, Katzenstreu"));
+        assert_eq!(k("Kats Wehen").as_deref(), Some("Lucias Wehen"));
         // Twice is as it was.
-        let once = m("Mandy and Lucia, MANDY").unwrap();
-        assert_eq!(m(&once).as_deref(), Some("Mandy and Lucia, MANDY"));
+        let once = v("Vicki and Lucia, VICKI", false).unwrap();
+        assert_eq!(v(&once, false).as_deref(), Some("Vicki and Lucia, VICKI"));
     }
 
     /// Our code, with a routine of its own after it that answers the key it is handed.
@@ -756,24 +874,26 @@ mod tests {
         let code = hook::place(near, &change_over(PAIRS.as_ptr() as usize, resume)).unwrap();
         // SAFETY: the code just made, with the argument it takes.
         let find: unsafe extern "system" fn(u64) -> u64 = unsafe { std::mem::transmute(code) };
-        for key in roster::ALL.iter().map(|c| c.2).chain([0]) {
+        let women = roster::ALL.iter().map(|c| c.2).chain([0]);
+        for key in women.flat_map(|w| roster::MEN.iter().map(|c| c.2).chain([0]).map(move |m| [w, m])) {
             pictures(key);
             assert!(shown_with(key).len() <= PAIRS.len() / 2);
-            for asked in PICTURES.into_iter().chain([77, 0]) {
+            let theirs = people::ALL.iter().flat_map(|p| [p.picture, p.other_picture]).chain(men::ALL.iter().map(|m| m.picture)).chain([men::JASONS_PICTURE]);
+            for asked in [LUCIA, LUCIA_PHOTO, MANDY_PHOTO, VICKI, VICKI_PHOTO, VICKI_AVATAR, 77, 0].into_iter().chain(theirs) {
                 let given = shown_with(key).iter().find(|p| p.0 == asked).map_or(asked, |p| p.1);
-                assert_eq!(unsafe { find(asked) }, given, "{asked:x} with {key:x}");
+                assert_eq!(unsafe { find(asked) }, given, "{asked:x} with {key:x?}");
                 // What is loaded is what is drawn.
                 let (keys, mut regs) = ([asked], unsafe { std::mem::zeroed::<Regs>() });
                 let list = OneKey { keys: keys.as_ptr(), count: 1, key: 0 };
                 regs.rdx = &list as *const OneKey as u64;
                 unsafe { picture_loaded(&mut regs) };
                 let loaded = unsafe { &*(regs.rdx as *const OneKey) };
-                assert_eq!((loaded.count, unsafe { *loaded.keys }), (1, given), "{asked:x} with {key:x}");
+                assert_eq!((loaded.count, unsafe { *loaded.keys }), (1, given), "{asked:x} with {key:x?}");
             }
         }
-        pictures(roster::MANDY);
-        assert_eq!((unsafe { find(LUCIA) }, unsafe { find(MANDY_PHOTO) }, unsafe { find(77) }), (MANDY_PHOTO, LUCIA, 77));
-        pictures(0);
+        pictures([roster::MANDY, 0]);
+        assert_eq!((unsafe { find(LUCIA) }, unsafe { find(MANDY_PHOTO) }, unsafe { find(VICKI) }), (MANDY_PHOTO, LUCIA, VICKI));
+        pictures([0, 0]);
     }
 
     /// The game's table of pictures, with one group full and the key in the next.
@@ -789,29 +909,80 @@ mod tests {
         groups[1 - first][2] = LUCIA;
         let table = [2u64, groups.as_ptr() as u64];
         let at = table.as_ptr() as usize;
-        assert!(on_screen(at, LUCIA) && !on_screen(at, MANDY_PHOTO) && !on_screen(at, LUCIA ^ 1 << 40));
+        assert!(on_screen(at, LUCIA) && !on_screen(at, VICKI) && !on_screen(at, LUCIA ^ 1 << 40));
         assert!(!on_screen([0u64, 0].as_ptr() as usize, LUCIA));
-        assert_eq!((whose(LUCIA), whose(MANDY_PHOTO), whose(77)), ("Lucia", "Mandy", "another"));
+        assert_eq!((whose(LUCIA), whose(VICKI_PHOTO), whose(people::ALL[0].picture), whose(77)), ("Lucia", "Vicki", "Valentina", "another"));
+        assert_eq!(everyones().count(), 6 + 8 + 2 + 1 + 4);
+        assert_eq!((whose(men::JASONS_PICTURE), whose(men::ALL[1].picture)), ("Jason", "Raul"));
     }
 
     /// "Lu" in the messages, in the languages there are.
     #[test]
     fn short_names() {
         let label = 0x67931268; // "Knew you could do it, Lu"
-        let m = |words, lucia, partner| renamed(words, lucia, partner, shorts(label, lucia));
-        assert_eq!(m("Knew you could do it, Lu", "Lucia", "Mandy").as_deref(), Some("Knew you could do it, Mandy"));
-        assert_eq!(m("LU! Lulu, Lucia's", "Lucia", "Mandy").as_deref(), Some("MANDY! Lulu, Mandy's"));
-        assert_eq!(m("Мэнди, Лу! Лулу", "Лусия", "Мэнди").as_deref(), Some("Лусия, Мэнди! Лулу"));
-        assert_eq!(m("ルーと話す", "ルシア", "マンディ").as_deref(), Some("マンディと話す"));
-        assert_eq!(m("露西娅，露！", "露西娅", "曼蒂").as_deref(), Some("曼蒂，曼蒂！"));
-        assert_eq!(renamed("Lu", "Lucia", "Mandy", shorts(LUCIAS_NAME, "Lucia")), None);
+        let petra = people::ALL.iter().find(|p| p.id == "petra").unwrap().key;
+        let m = |words, lucia, partner| renamed(words, lucia, partner, shorts(petra, label, lucia));
+        assert_eq!(m("Knew you could do it, Lu", "Lucia", "Petra").as_deref(), Some("Knew you could do it, Petra"));
+        assert_eq!(m("LU! Lulu, Lucia's", "Lucia", "Petra").as_deref(), Some("PETRA! Lulu, Petra's"));
+        assert_eq!(m("Петра, Лу! Лулу", "Лусия", "Петра").as_deref(), Some("Лусия, Петра! Лулу"));
+        assert_eq!(m("ルーと話す", "ルシア", "ペトラ").as_deref(), Some("ペトラと話す"));
+        assert_eq!(m("露西娅，露！", "露西娅", "佩特拉").as_deref(), Some("佩特拉，佩特拉！"));
+        assert_eq!(renamed("Lu", "Lucia", "Petra", shorts(petra, LUCIAS_NAME, "Lucia")), None);
+        let roxy = people::ALL.iter().find(|p| p.id == "roxy").unwrap();
+        assert_eq!(renamed("Hey Lu, Rox was trippin", "Lucia", "Roxy", shorts(roxy.key, 0xd856_5bd6, "Lucia")).as_deref(), Some("Hey Roxy, Lucia was trippin"));
+        for p in &people::ALL {
+            assert!(p.by_short.iter().all(|l| p.named.contains(l) || NAMED.contains(l)), "{}", p.id);
+        }
+    }
+
+    /// Jason and the four men, in the languages there are.
+    #[test]
+    fn the_men() {
+        let cal = &men::ALL[0];
+        let c = |words, lucia| {
+            let (jason, his) = cal.called(lucia);
+            renamed(words, jason, his, NONE)
+        };
+        assert_eq!(c("Find ~o~Cal~s~", "Lucia").as_deref(), Some("Find ~o~Jason~s~"));
+        assert_eq!(c("Jason, hope u okay. Been chatting with Cal. CAL!", "Lucia").as_deref(), Some("Cal, hope u okay. Been chatting with Jason. JASON!"));
+        assert_eq!(c("Diana Calhoun, ~BLIP_PICKER_JASON~", "Lucia"), None);
+        assert_eq!(c("カルとジェイソン、メディカル", "ルシア").as_deref(), Some("ジェイソンとカル、メディカル"));
+        assert_eq!(c("칼과 제이슨, 스칼렛", "루시아").as_deref(), Some("제이슨과 칼, 스칼렛"));
+        assert_eq!(men::ALL[1].called("Lucía"), ("Jason", "Raúl"));
+        assert_eq!(men::ALL[1].called("Lucia"), ("Jason", "Raul"));
+        assert!(men::JASONS.windows(2).all(|w| w[0] < w[1]));
+        for m in &men::ALL {
+            assert!(m.named.windows(2).all(|w| w[0] < w[1]) && m.picture != 0);
+            for lucia in people::LUCIA_ELSEWHERE.into_iter().chain(["Lucia", "Lucía"]) {
+                let (jason, his) = m.called(lucia);
+                assert_eq!(renamed(&format!("{jason}, {his}"), jason, his, NONE), Some(format!("{his}, {jason}")), "{}", m.id);
+            }
+        }
+    }
+
+    /// Both pairs at once, and what is looked after then.
+    #[test]
+    fn two_pairs() {
+        let once = renamed("Jason and Lucia help Dre'Quan", "Lucia", "Kat", NONE).unwrap();
+        assert_eq!(renamed(&once, "Jason", "Dre'Quan", NONE).as_deref(), Some("Dre'Quan and Kat help Jason"));
+        let (none, both) = (texts([0, 0]), texts([roster::MANDY, men::ALL[0].key]));
+        assert_eq!(none, NAMED);
+        assert!(both.windows(2).all(|w| w[0] < w[1]) && men::JASONS.iter().chain(men::ALL[0].named).chain(NAMED).all(|l| both.binary_search(l).is_ok()));
     }
 
     #[test]
     fn the_list() {
         assert!(NAMED.windows(2).all(|w| w[0] < w[1]));
-        for label in [LUCIAS_NAME, MANDYS_NAME].iter().chain(LU) {
+        for label in [LUCIAS_NAME, MANDYS_NAME, VICKIS_NAME].iter().chain(&SHORT).chain(LU) {
             assert!(NAMED.contains(label), "{label:#x}");
+        }
+        for p in &people::ALL {
+            assert!(p.named.iter().all(|l| !NAMED.contains(l)), "{}", p.id);
+            assert_eq!((p.called("Lucia"), p.called("Lucía")), (p.name, p.name));
+            for lucia in people::LUCIA_ELSEWHERE {
+                let words = format!("{lucia}, {}", p.called(lucia));
+                assert_eq!(renamed(&words, lucia, p.called(lucia), NONE), Some(format!("{}, {lucia}", p.called(lucia))), "{}", p.id);
+            }
         }
     }
 

@@ -4,7 +4,7 @@
 
 use std::path::PathBuf;
 use std::sync::{Mutex, OnceLock};
-use std::sync::atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, AtomicUsize, Ordering::Relaxed};
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Wardrobe {
@@ -30,14 +30,13 @@ pub const LEADS: usize = 2;
 pub const LEAD_KEYS: [u64; LEADS] = [0x6b13_b6b4_3f95_9856, 0xfbf1_dae4_1545_b75d];
 static ROSTERS: [OnceLock<Vec<Character>>; LEADS] = [OnceLock::new(), OnceLock::new()];
 
-/// Mandy-only build: Lucia's list is Lucia herself (index 0) and Mandy (index 1); Jason's is
-/// Jason himself alone.
+/// Each lead's list: themselves (index 0), then those of `crate::roster`.
 pub fn roster(lead: usize) -> &'static [Character] {
     ROSTERS[lead].get_or_init(|| {
         let mut list = vec![Character { id: ["lucia", "jason"][lead], name: ["Lucia (herself)", "Jason (himself)"][lead], key: 0 }];
-        if lead == 0 {
-            list.extend(crate::roster::ALL.iter().map(|c| Character { id: c.0, name: c.1, key: c.2 }));
-        }
+        // Mandy's ReLove: Mandy alone for Lucia, Jason himself. (The others are ReCast's.)
+        let others = if lead == 0 { &crate::roster::ALL[..1] } else { &crate::roster::MEN[..0] };
+        list.extend(others.iter().map(|c| Character { id: c.0, name: c.1, key: c.2 }));
         list
     })
 }
@@ -47,7 +46,7 @@ pub fn roster(lead: usize) -> &'static [Character] {
 /// 2026-12-14. Seen by the mod's author on 2026-12-07 with other characters, and not yet looked at
 /// with Mandy: no voice once rebuilt, no melee, and a red health bar until a save and load made
 /// while playing as the lead. `lucia_body = own` goes back to the other way.
-static BODY: [AtomicBool; LEADS] = [AtomicBool::new(true), AtomicBool::new(false)];
+static BODY: [AtomicBool; LEADS] = [AtomicBool::new(true), AtomicBool::new(true)];
 
 /// Whether the lead is to be built from the character's own model.
 pub fn body_theirs(lead: usize) -> bool {
@@ -59,18 +58,30 @@ fn body_text(lead: usize) -> &'static str {
 }
 /// Mandy-only build: Lucia starts as Mandy (index 1), Jason as himself.
 static CHARACTER: [AtomicUsize; LEADS] = [AtomicUsize::new(1), AtomicUsize::new(0)];
-/// Who Lucia is to be from the next load on: changed in the middle of a
+/// Who Lucia is to be from the next load on (the file and the menu): changed in the middle of a
 /// session, the ped she is would be of a model the mod no longer takes for hers.
-static WANTED: AtomicUsize = AtomicUsize::new(1);
+static WANTED: [AtomicUsize; LEADS] = [AtomicUsize::new(1), AtomicUsize::new(0)];
 /// The file has been read once: from then on only a load changes who Lucia is.
 static READ: AtomicBool = AtomicBool::new(false);
-/// A session starts: Lucia is who the file says by now.
-pub fn session_starts() {
-    CHARACTER[0].store(WANTED.load(Relaxed), Relaxed);
+/// The menu's last partner taken, its last "put her clothes on again" seen, and whether one waits.
+static MENU_SEQ: AtomicU64 = AtomicU64::new(0);
+static REDRESS_SEEN: AtomicU64 = AtomicU64::new(u64::MAX);
+static REDRESS: [AtomicBool; LEADS] = [AtomicBool::new(false), AtomicBool::new(false)];
+
+/// Whether the clothes were asked for again in the menu since last asked here for this lead.
+pub fn take_redress(lead: usize) -> bool {
+    REDRESS[lead].swap(false, Relaxed)
 }
 
-fn wanted() -> &'static Character {
-    &roster(0)[WANTED.load(Relaxed).min(roster(0).len() - 1)]
+/// A session starts: the two are who the file and the menu say by now.
+pub fn session_starts() {
+    for lead in 0..LEADS {
+        CHARACTER[lead].store(WANTED[lead].load(Relaxed), Relaxed);
+    }
+}
+
+fn wanted(lead: usize) -> &'static Character {
+    &roster(lead)[WANTED[lead].load(Relaxed).min(roster(lead).len() - 1)]
 }
 
 static LOOK: [AtomicUsize; LEADS] = [AtomicUsize::new(0), AtomicUsize::new(0)];
@@ -179,11 +190,12 @@ const HEAD: &str = "\
 ; wardrobe: off (always the look above) or on (the game's wardrobe, barber and shops on Mandy).
 ; lucia_clothes: on, Lucia's own outfits (the save's, the story's) go on Mandy's body, clothes only (needs wardrobe = on); off, Mandy's own outfit in their place.
 ; lucia_hair: on, hairstyles, hair colours and make-up of the salon, the mirror and the story go on Mandy; off, her own hair and make-up come back at the next change of clothes or load.
-; jason, jason_look, jason_wardrobe: Jason stays himself in this build.
-; swap_places: on, Mandy and Lucia change places: Mandy is shown as Lucia in the story (no doubles in scenes), and their names and phone pictures are changed over; off, as the game has them.
-; lucia_body: theirs, Lucia is built from Mandy's own model (her face and its animation), applied at the next load; own, Lucia's model in Mandy's look. jason_body: own.
+; jason, jason_look, jason_wardrobe: Jason stays himself in Mandy's ReLove.
+; swap_places: on, the characters played and the two leads change places: in the story (no doubles in scenes), in their names and in the phone; off, as the game has them.
+; lucia_body: theirs, Lucia is built from Mandy's own model (her face and its animation), applied at the next load; own, Lucia's model in Mandy's look. jason_model: the same for Jason.
 ; lucia_known: on, while she has Mandy's own model the game takes that model for Lucia's (her speech needs it); off, as before. Applied at the next load.
 ; lucia_more: none. Trials only: one more word of Lucia's record for Mandy's (128), applied at the next load.
+; menu_seq: kept by the mod; leave it as it is.
 ; lucia_was_swapped, jason_was_swapped: kept by the mod (yes once that lead has played as someone else: only then is their own look given back).
 ";
 
@@ -194,14 +206,14 @@ pub fn file() -> Option<PathBuf> {
 fn text_now() -> String {
     let head: String = HEAD.lines().map(|l| format!("{l}\r\n")).collect();
     format!(
-        "{head}mod = {}\r\nlucia = {}\r\nlucia_look = {}\r\nwardrobe = {}\r\nlucia_clothes = {}\r\nlucia_hair = {}\r\njason = {}\r\njason_look = {}\r\njason_wardrobe = {}\r\nswap_places = {}\r\nlucia_was_swapped = {}\r\njason_was_swapped = {}\r\nlucia_body = {}\r\njason_body = {}\r\nlucia_known = {}\r\nlucia_more = {}\r\n",
+        "{head}mod = {}\r\nlucia = {}\r\nlucia_look = {}\r\nwardrobe = {}\r\nlucia_clothes = {}\r\nlucia_hair = {}\r\njason = {}\r\njason_look = {}\r\njason_wardrobe = {}\r\nswap_places = {}\r\nlucia_was_swapped = {}\r\njason_was_swapped = {}\r\nlucia_body = {}\r\njason_model = {}\r\nlucia_known = {}\r\nlucia_more = {}\r\nmenu_seq = {}\r\n",
         if restore() { "off" } else { "on" },
-        wanted().id,
+        wanted(0).id,
         look(0),
         if wardrobe(0) == Wardrobe::Off { "off" } else { "on" },
         if lucia_clothes() { "on" } else { "off" },
         if lucia_hair() { "on" } else { "off" },
-        character(1).id,
+        wanted(1).id,
         look(1),
         if wardrobe(1) == Wardrobe::Off { "off" } else { "on" },
         if swap_places() { "on" } else { "off" },
@@ -211,15 +223,16 @@ fn text_now() -> String {
         body_text(1),
         if lucia_known() { "on" } else { "off" },
         more_text(),
+        MENU_SEQ.load(Relaxed),
     )
 }
 
 fn summary() -> String {
     format!(
-        "settings: mod {}, Lucia as {} (from the next load: {}) look {}, wardrobe {:?}, Lucia's clothes {}, hair and make-up {}, known as Lucia {}, more words {}, Jason as {} look {}, wardrobe {:?}, swap places {}",
+        "settings: mod {}, Lucia as {} (from the next load: {}) look {}, wardrobe {:?}, Lucia's clothes {}, hair and make-up {}, known as Lucia {}, more words {}, Jason as {} (from the next load: {}) look {}, wardrobe {:?}, swap places {}",
         if restore() { "OFF" } else { "ON" },
         character(0).name,
-        wanted().name,
+        wanted(0).name,
         look(0),
         wardrobe(0),
         if lucia_clothes() { "ON" } else { "OFF" },
@@ -227,6 +240,7 @@ fn summary() -> String {
         if lucia_known() { "ON" } else { "OFF" },
         more_text(),
         character(1).name,
+        wanted(1).name,
         look(1),
         wardrobe(1),
         if swap_places() { "ON" } else { "OFF" }
@@ -263,11 +277,12 @@ pub fn reload() -> Option<String> {
             "jason_wardrobe" => WARDROBE[1].store(if matches!(v.as_str(), "off" | "0") { 0 } else { 1 }, Relaxed),
             "swap_places" => PLACES.store(matches!(v.as_str(), "on" | "1"), Relaxed),
             "lucia_clothes" => LUCIA_CLOTHES.store(!matches!(v.as_str(), "off" | "0"), Relaxed),
+            "menu_seq" => MENU_SEQ.store(v.parse().unwrap_or(0), Relaxed),
             "lucia_hair" => LUCIA_HAIR.store(!matches!(v.as_str(), "off" | "0"), Relaxed),
             "lucia_known" => LUCIA_KNOWN.store(!matches!(v.as_str(), "off" | "0"), Relaxed),
             "lucia_more" => LUCIA_MORE.store(more_of(&v), Relaxed),
             "lucia_body" => BODY[0].store(v == "theirs", Relaxed),
-            "jason_body" => BODY[1].store(v == "theirs", Relaxed),
+            "jason_model" => BODY[1].store(v == "theirs", Relaxed),
             "lucia_was_swapped" => {
                 // Never taken back by the file: once yes, yes.
                 if matches!(v.as_str(), "yes" | "on" | "1") {
@@ -292,16 +307,36 @@ pub fn reload() -> Option<String> {
             }
             "lucia" => {
                 if let Some(i) = named(0) {
-                    WANTED.store(i, Relaxed);
+                    WANTED[0].store(i, Relaxed);
                 }
             }
             "jason" => {
                 if let Some(i) = named(1) {
-                    CHARACTER[1].store(i, Relaxed);
+                    WANTED[1].store(i, Relaxed);
                 }
             }
             _ => {}
         }
+    }
+    // What was chosen in the menu since: taken over the file's, and written in it.
+    // (Not read, as while VISE puts it in place: the next second has it.)
+    if let Some(chosen) = crate::menu::read() {
+        let seen = REDRESS_SEEN.swap(chosen.redress, Relaxed);
+        if seen != u64::MAX && chosen.redress != seen {
+            REDRESS.iter().for_each(|r| r.store(true, Relaxed));
+        }
+        if chosen.seq != 0 && chosen.seq != MENU_SEQ.load(Relaxed) {
+            MENU_SEQ.store(chosen.seq, Relaxed);
+            if let Some(i) = chosen.partner.and_then(|who| roster(0).iter().position(|c| c.id == who)) {
+                WANTED[0].store(i, Relaxed);
+            }
+            if let Some(i) = chosen.jason.and_then(|who| roster(1).iter().position(|c| c.id == who)) {
+                WANTED[1].store(i, Relaxed);
+            }
+            save();
+        }
+    } else if !READ.load(Relaxed) {
+        REDRESS_SEEN.store(0, Relaxed);
     }
     if !READ.swap(true, Relaxed) {
         session_starts();

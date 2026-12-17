@@ -16,7 +16,10 @@ use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use crate::hook::{self, Patch};
 use crate::{mem, settings};
 
+#[cfg(test)]
 const LUCIA: u64 = settings::LEAD_KEYS[0];
+#[cfg(test)]
+const JASON: u64 = settings::LEAD_KEYS[1];
 /// No model has this key.
 const NOBODY: u64 = u64::MAX;
 
@@ -26,6 +29,17 @@ const PLACES: [usize; 23] = [
     0x0238_c7f7, 0x028b_f9c3, 0x02a9_7837, 0x02aa_84e1, 0x02aa_8547, 0x036c_9cf7, 0x0385_68ec, 0x040f_ba98, 0x040f_bb28, 0x0423_ffb2,
     0x043e_24cb, 0x046b_fbda, 0x04b3_1b2f,
 ];
+
+/// The same for Jason's key. One more place, +0x24c6cf5, asks for the size of Jason's model by it: the
+/// words lent hold that size too, so it is left.
+const JASONS_PLACES: [usize; 16] = [
+    0x0077_d482, 0x009f_1f9b, 0x00e8_d657, 0x0141_b2e1, 0x0150_a627, 0x0178_6395, 0x01b7_116f, 0x01fe_c2d9, 0x0238_c806, 0x028b_f99c,
+    0x02a9_7846, 0x02aa_84ce, 0x02aa_8534, 0x036c_9ceb, 0x043e_24b8, 0x04b3_1acf,
+];
+
+fn places(lead: usize) -> &'static [usize] {
+    if lead == 0 { &PLACES } else { &JASONS_PLACES }
+}
 
 /// What a routine is handed, and what it answers for Lucia.
 #[derive(Clone, Copy)]
@@ -61,33 +75,41 @@ const ROUTINES: [(usize, Takes, &[u8]); 4] = [
     ]),
 ];
 
-/// The key the four routines take for Lucia's besides her own.
-static ALSO: AtomicU64 = AtomicU64::new(NOBODY);
+/// The keys the four routines take for Lucia's and for Jason's besides their own.
+static ALSO: [AtomicU64; settings::LEADS] = [AtomicU64::new(NOBODY), AtomicU64::new(NOBODY)];
+/// The one of the four that asks for Lucia alone.
+const HERS_ALONE: usize = 0x003c_f960;
 
 struct State {
     /// The four routines lead to ours (done once, kept).
     routines: bool,
-    /// The key now written in the code.
-    written: u64,
+    /// The keys now written in the code, Lucia's and Jason's.
+    written: [u64; settings::LEADS],
 }
-static STATE: Mutex<State> = Mutex::new(State { routines: false, written: LUCIA });
+static STATE: Mutex<State> = Mutex::new(State { routines: false, written: settings::LEAD_KEYS });
 
-/// The routine with the question about [`ALSO`] before it. Only `rax` is used, which each of
+/// The routine with the questions about [`ALSO`] before it. Only `rax` is used, which each of
 /// the four changes anyway.
-fn also(takes: Takes, whole: &[u8]) -> Vec<u8> {
-    let (null, compare, answer): (&[u8], &[u8], &[u8]) = match takes {
-        Takes::Record => (&[0x48, 0x85, 0xC9], &[0x48, 0x39, 0x41, 0x60], &[0xB8, 1, 0, 0, 0, 0xC3]),
-        Takes::Key => (&[0x48, 0x85, 0xC9], &[0x48, 0x39, 0xC1], &[0x31, 0xC0, 0xC3]),
-        Takes::RecordSecond => (&[0x48, 0x85, 0xD2], &[0x48, 0x39, 0x42, 0x60], &[0x31, 0xC0, 0xC3]),
+fn also(entry: usize, takes: Takes, whole: &[u8]) -> Vec<u8> {
+    let (null, compare): (&[u8], &[u8]) = match takes {
+        Takes::Record => (&[0x48, 0x85, 0xC9], &[0x48, 0x39, 0x41, 0x60]),
+        Takes::Key => (&[0x48, 0x85, 0xC9], &[0x48, 0x39, 0xC1]),
+        Takes::RecordSecond => (&[0x48, 0x85, 0xD2], &[0x48, 0x39, 0x42, 0x60]),
     };
+    let mut asked = Vec::new();
+    for lead in 0..if entry == HERS_ALONE { 1 } else { settings::LEADS } {
+        // 1 for either lead, but where the two are told apart: Lucia 0, Jason 1.
+        let answer: &[u8] = if lead == 0 && !matches!(takes, Takes::Record) { &[0x31, 0xC0, 0xC3] } else { &[0xB8, 1, 0, 0, 0, 0xC3] };
+        asked.extend([0x48, 0xB8]);
+        asked.extend((ALSO[lead].as_ptr() as u64).to_le_bytes()); // mov rax, &ALSO[lead]
+        asked.extend([0x48, 0x8B, 0x00]); // mov rax, [rax]
+        asked.extend(compare);
+        asked.extend([0x75, answer.len() as u8]); // jne past the answer
+        asked.extend(answer);
+    }
     let mut c = null.to_vec();
-    c.extend([0x74, (13 + compare.len() + 2 + answer.len()) as u8]); // jz whole
-    c.extend([0x48, 0xB8]);
-    c.extend((ALSO.as_ptr() as u64).to_le_bytes()); // mov rax, &ALSO
-    c.extend([0x48, 0x8B, 0x00]); // mov rax, [rax]
-    c.extend(compare);
-    c.extend([0x75, answer.len() as u8]); // jne whole
-    c.extend(answer);
+    c.extend([0x74, asked.len() as u8]); // jz whole
+    c.extend(asked);
     c.extend(whole);
     c
 }
@@ -97,49 +119,51 @@ fn holds(at: usize, bytes: &[u8]) -> bool {
     mem::bytes(at, &mut b) && b == bytes
 }
 
-/// From here on the game takes a ped whose model has `key` for Lucia. Answers how many places
+/// From here on the game takes a ped whose model has `key` for this lead. Answers how many places
 /// were changed (0: they were so already).
-pub fn lend(base: usize, key: u64) -> Result<usize, String> {
+pub fn lend(base: usize, lead: usize, key: u64) -> Result<usize, String> {
     let mut state = STATE.lock().map_err(|_| "the state is lost".to_string())?;
-    ALSO.store(if key == LUCIA { NOBODY } else { key }, Relaxed);
+    let own = settings::LEAD_KEYS[lead];
+    ALSO[lead].store(if key == own { NOBODY } else { key }, Relaxed);
+    let written = state.written[lead];
     let mut patches = Vec::new();
-    if state.written != key {
+    if written != key {
         // All or none: one place that is not as expected means another game build.
-        for place in PLACES {
-            if !holds(base + place, &state.written.to_le_bytes()) {
+        for place in places(lead) {
+            if !holds(base + place, &written.to_le_bytes()) {
                 return Err(format!("game+{place:#x} does not hold the key expected there"));
             }
-            patches.push(Patch { at: base + place, expected: state.written.to_le_bytes().to_vec(), new: key.to_le_bytes().to_vec(), what: "Lucia's model key" });
+            patches.push(Patch { at: base + place, expected: written.to_le_bytes().to_vec(), new: key.to_le_bytes().to_vec(), what: "a lead's model key" });
         }
     }
-    if !state.routines && key != LUCIA {
+    if !state.routines && key != own {
         for (entry, takes, whole) in ROUTINES {
             if !holds(base + entry, whole) {
                 return Err(format!("the routine at game+{entry:#x} is not the one expected"));
             }
-            patches.push(hook::replace_entry(base + entry, whole, &also(takes, whole), "is this model a lead's")?);
+            patches.push(hook::replace_entry(base + entry, whole, &also(entry, takes, whole), "is this model a lead's")?);
         }
     }
     if patches.is_empty() {
         return Ok(0);
     }
     hook::write_live(&patches)?;
-    state.written = key;
-    state.routines |= key != LUCIA;
+    state.written[lead] = key;
+    state.routines |= key != own;
     Ok(patches.len())
 }
 
 /// The game's own key again.
-pub fn give_back(base: usize) -> Result<usize, String> {
-    lend(base, LUCIA)
+pub fn give_back(base: usize, lead: usize) -> Result<usize, String> {
+    lend(base, lead, settings::LEAD_KEYS[lead])
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    const JASON: u64 = settings::LEAD_KEYS[1];
     const MANDY: u64 = 0x1234_5678_9abc_def0;
+    const CAL: u64 = 0x0fed_cba9_8765_4321;
 
     fn record(key: u64) -> Vec<u64> {
         let mut r = vec![0u64; 16];
@@ -152,7 +176,7 @@ mod tests {
     fn the_routines_take_both() {
         let near = the_routines_take_both as *const () as usize;
         for (entry, takes, whole) in ROUTINES {
-            let as_made = hook::place(near, &also(takes, whole)).unwrap();
+            let as_made = hook::place(near, &also(entry, takes, whole)).unwrap();
             let as_was = hook::place(near, whole).unwrap();
             let ask = |code: usize, key: u64, flag: u64| -> u32 {
                 let r = record(key);
@@ -169,17 +193,21 @@ mod tests {
                 // The answer is a byte but for the key's.
                 if matches!(takes, Takes::Key) { a } else { a & 0xff }
             };
-            for also_key in [NOBODY, MANDY] {
-                ALSO.store(also_key, Relaxed);
+            for (hers, his) in [(NOBODY, NOBODY), (MANDY, NOBODY), (NOBODY, CAL), (MANDY, CAL)] {
+                ALSO[0].store(hers, Relaxed);
+                ALSO[1].store(his, Relaxed);
                 for flag in [0, 1] {
                     for key in [LUCIA, JASON, 0, 77] {
                         assert_eq!(ask(as_made, key, flag), ask(as_was, key, flag), "{entry:#x} key {key:#x} flag {flag}");
                     }
-                    let expected = if also_key == MANDY { LUCIA } else { 77 };
-                    assert_eq!(ask(as_made, MANDY, flag), ask(as_was, expected, flag), "{entry:#x} the character's, flag {flag}");
+                    for (key, lent, lead) in [(MANDY, hers, LUCIA), (CAL, his, JASON)] {
+                        let expected = if lent == key { lead } else { 77 };
+                        assert_eq!(ask(as_made, key, flag), ask(as_was, expected, flag), "{entry:#x} the character's {key:#x}, flag {flag}");
+                    }
                 }
             }
-            ALSO.store(NOBODY, Relaxed);
+            ALSO[0].store(NOBODY, Relaxed);
+            ALSO[1].store(NOBODY, Relaxed);
         }
     }
 
@@ -199,15 +227,20 @@ mod tests {
                 .map(|s| rva - u32_at(s + 12) + u32_at(s + 20))
                 .unwrap()
         };
-        for place in PLACES {
-            let o = offset(place);
-            assert_eq!(exe[o..o + 8], LUCIA.to_le_bytes(), "{place:#x}");
-            assert!(matches!(exe[o - 2], 0x48 | 0x49) && (0xB8..=0xBF).contains(&exe[o - 1]), "{place:#x}: not a mov of 8 bytes");
+        for lead in 0..settings::LEADS {
+            for place in places(lead) {
+                let o = offset(*place);
+                assert_eq!(exe[o..o + 8], settings::LEAD_KEYS[lead].to_le_bytes(), "{place:#x}");
+                assert!(matches!(exe[o - 2], 0x48 | 0x49) && (0xB8..=0xBF).contains(&exe[o - 1]), "{place:#x}: not a mov of 8 bytes");
+            }
         }
         for (entry, _, whole) in ROUTINES {
             let o = offset(entry);
             assert_eq!(&exe[o..o + whole.len()], whole, "{entry:#x}");
         }
+        // The lookup of a piece's slot (`slots`).
+        let o = offset(crate::slots::ITEM_DEF) + 3;
+        assert_eq!(exe[o..o + 10], crate::slots::ITEM_DEF_TAIL);
         // Her name and her picture (`called`).
         for (entry, bytes) in crate::called::AS_READ {
             let o = offset(entry);
@@ -220,5 +253,8 @@ mod tests {
         // No place of the game is left out.
         let all = exe.windows(8).filter(|w| *w == LUCIA.to_le_bytes()).count();
         assert_eq!(all, PLACES.len() + ROUTINES.len());
+        // Of Jason's, three of the four routines and the place that asks for his size.
+        let his = exe.windows(8).filter(|w| *w == JASON.to_le_bytes()).count();
+        assert_eq!(his, JASONS_PLACES.len() + ROUTINES.len() - 1 + 1);
     }
 }
