@@ -21,8 +21,9 @@ pub enum Part {
 
 /// What Lucia has by herself: her everyday ponytail, her own look's hair, the colour her hair has
 /// later in the story, her brows with their colour, and her lashes (the salon puts those three
-/// back with every make-up). The character keeps her own in their place.
-const LUCIA_OWN: [u32; 6] = [0xc370_5dc9, 0xffcb_d49f, 0xb969_1420, 0x2e50_b2e8, 0x776b_20b8, 0x5305_781b];
+/// back with every make-up). The character keeps her own in their place. The last three are no hair of
+/// Lucia's: they stand for the character's own in the salon's and the mirror's lists (`mirror::OURS`).
+const LUCIA_OWN: [u32; 9] = [0xc370_5dc9, 0xffcb_d49f, 0xb969_1420, 0x2e50_b2e8, 0x776b_20b8, 0x5305_781b, crate::mirror::OURS, crate::mirror::TRIED[0], crate::mirror::TRIED[1]];
 /// Her first colour. The salon sells it too ("Intense Dark Brown"): kept when it was put on the
 /// character there, not when it comes with an outfit of Lucia's own.
 const LUCIA_COLOR: u32 = 0xafa8_b4c2;

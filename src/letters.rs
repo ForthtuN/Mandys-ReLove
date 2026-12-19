@@ -1,4 +1,4 @@
-//! The map's letter for the partner (2026-12-16, asked by Diego): Lucia's missions and Lucia herself are
+//! The map's letter for the partner (2026-12-16): Lucia's missions and Lucia herself are
 //! shown on the map with an `L` (`blip_mission_lucia`, `blip_ambient_lucia`), Jason with a `J`. The game
 //! has a letter of their own for many of the partners already (Mattia's `M` for Mandy, Vicki's `VW`, Kat's
 //! `Ka`...): a picture is found in its dictionary by the hash of its name, and where the name asked for is

@@ -27,6 +27,11 @@ impl Event {
         Event { worn: [Vec::new(), Vec::new()], kept: None }
     }
 
+    /// The look kept for the event, if any.
+    pub fn look(&self) -> Option<usize> {
+        self.kept.as_ref().map(|k| k.0)
+    }
+
     /// A session starts, in the clothes of the look picked.
     pub fn starts(&mut self, clothes: Clothes) {
         *self = Event { worn: [clothes.clone(), clothes], kept: None };

@@ -16,7 +16,7 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering::Relaxed};
 
 use crate::hook::{self, Patch, Regs};
-use crate::{men, mem, people, roster, settings, wears::say};
+use crate::{men, mem, mirror, people, roster, settings, wears::say};
 
 /// The texts' lock, its two routines, and the routine that finds a text's entry. All from VISE
 /// 0.4.0's description of this build and read in the game's "does this text exist" (0x1cd5270).
@@ -77,7 +77,12 @@ const WITH_VICKI: [(u64, u64); 5] = [(LUCIA, VICKI), (VICKI, LUCIA), (LUCIA_PHOT
 /// No picture has this key.
 const NOTHING: u64 = u64::MAX;
 /// The pairs as our code in `FIND_PICTURE` reads them: the key asked for, the key to look for.
-static PAIRS: [AtomicU64; 14] = [const { AtomicU64::new(NOTHING) }; 14];
+const MOST: usize = 7;
+static PAIRS: [AtomicU64; MOST * 2] = [const { AtomicU64::new(NOTHING) }; MOST * 2];
+
+fn pairs() -> std::slice::ChunksExact<'static, AtomicU64> {
+    PAIRS.chunks_exact(2)
+}
 
 /// Messages of Jason's and Lucia's that call Vicki "vic": only there is it her name.
 const SHORT: [u32; 6] = [0x277940c2, 0x3d3cf5e0, 0x6ce10248, 0x88a6c1e0, 0x9c65aa9d, 0xdb973296];
@@ -152,11 +157,11 @@ fn change_over(pairs: usize, resume: usize) -> Vec<u8> {
     const ONE: usize = 12;
     let mut c = vec![0x48, 0xB8];
     c.extend((pairs as u64).to_le_bytes()); // mov rax, pairs
-    for i in 0..PAIRS.len() / 2 {
+    for i in 0..MOST {
         c.extend([0x48, 0x3B, 0x48, (i * 16) as u8]); // cmp rcx, [rax+i*16]
         c.extend([0x75, 6]); // jne the next
         c.extend([0x48, 0x8B, 0x48, (i * 16 + 8) as u8]); // mov rcx, [rax+i*16+8]
-        c.extend([0xEB, ((PAIRS.len() / 2 - 1 - i) * ONE) as u8]); // jmp the end
+        c.extend([0xEB, ((MOST - 1 - i) * ONE) as u8]); // jmp the end
     }
     c.extend(FIND_PICTURE_PROLOGUE);
     c.extend([0xFF, 0x25, 0, 0, 0, 0]); // jmp [rip]
@@ -166,7 +171,7 @@ fn change_over(pairs: usize, resume: usize) -> Vec<u8> {
 
 /// The key to look for where `asked` is asked for: what our code in `FIND_PICTURE` answers.
 fn given_for(asked: u64) -> u64 {
-    PAIRS.chunks(2).find(|p| p[0].load(Relaxed) == asked).map_or(asked, |p| p[1].load(Relaxed))
+    pairs().find(|p| p[0].load(Relaxed) == asked).map_or(asked, |p| p[1].load(Relaxed))
 }
 
 /// Who has changed places with the two from here on.
@@ -175,10 +180,10 @@ fn pictures(keys: Keys) {
         return;
     }
     (0..settings::LEADS).for_each(|i| WHOSE[i].store(keys[i], Relaxed));
-    for pair in PAIRS.chunks(2) {
+    for pair in pairs() {
         pair[0].store(NOTHING, Relaxed);
     }
-    for (pair, (asked, given)) in PAIRS.chunks(2).zip(shown_with(keys)) {
+    for (pair, (asked, given)) in pairs().zip(shown_with(keys)) {
         pair[1].store(given, Relaxed);
         pair[0].store(asked, Relaxed);
     }
@@ -201,12 +206,20 @@ fn named_too(key: u64) -> &'static [u32] {
 fn texts(keys: Keys) -> Vec<u32> {
     let mut all = NAMED.to_vec();
     all.extend(named_too(keys[0]));
+    if keys[0] == roster::MANDY {
+        all.push(mirror::LABEL);
+    }
     if let Some(m) = men::of(keys[1]) {
         all.extend(men::JASONS.iter().chain(m.named));
     }
     all.sort_unstable();
     all.dedup();
     all
+}
+
+/// What the hairstyle that stands for her own hair is called.
+fn hairstyles_name(hers: &str) -> String {
+    format!("{hers} Default")
 }
 
 /// The short names to look for in a text: Lucia's, in the language of her name, and the partner's.
@@ -354,6 +367,10 @@ impl Names {
                         let short: [&[&str]; 2] = if lead == 0 { shorts(self.keys[0], label, own) } else { [&[], &[]] };
                         now = renamed(now.as_deref().unwrap_or(&words), own, other, short).or(now);
                     }
+                    // The hairstyle that stands for her own hair is called by her name, and "Default".
+                    if label == mirror::LABEL && self.keys[0] == roster::MANDY {
+                        now = self.names[0].as_ref().map(|n| hairstyles_name(&n.1));
+                    }
                     let made = std::ffi::CString::new(now?).ok()?.into_raw() as usize;
                     self.made.insert((label, self.keys), (words, made));
                     Some(made)
@@ -440,6 +457,11 @@ pub fn frame(by_vise: bool) {
         return;
     }
     crate::letters::frame();
+    if crate::tile::waited_for() {
+        let base = BASE.load(Relaxed);
+        crate::tile::clean(base);
+        crate::tile::frame(base);
+    }
     let keys = if settings::restore() || !settings::swap_places() { [0; settings::LEADS] } else { [settings::character(0).key, settings::character(1).key] };
     pictures(keys);
     if !NAMES_ON.load(Relaxed) {
@@ -864,6 +886,11 @@ mod tests {
         assert_eq!(v(&once, false).as_deref(), Some("Vicki and Lucia, VICKI"));
     }
 
+    #[test]
+    fn her_own_hairstyle() {
+        assert_eq!(hairstyles_name("Mandy"), "Mandy Default");
+    }
+
     /// Our code, with a routine of its own after it that answers the key it is handed.
     #[test]
     fn the_pictures_change_places() {
@@ -877,7 +904,7 @@ mod tests {
         let women = roster::ALL.iter().map(|c| c.2).chain([0]);
         for key in women.flat_map(|w| roster::MEN.iter().map(|c| c.2).chain([0]).map(move |m| [w, m])) {
             pictures(key);
-            assert!(shown_with(key).len() <= PAIRS.len() / 2);
+            assert!(shown_with(key).len() <= MOST);
             let theirs = people::ALL.iter().flat_map(|p| [p.picture, p.other_picture]).chain(men::ALL.iter().map(|m| m.picture)).chain([men::JASONS_PICTURE]);
             for asked in [LUCIA, LUCIA_PHOTO, MANDY_PHOTO, VICKI, VICKI_PHOTO, VICKI_AVATAR, 77, 0].into_iter().chain(theirs) {
                 let given = shown_with(key).iter().find(|p| p.0 == asked).map_or(asked, |p| p.1);

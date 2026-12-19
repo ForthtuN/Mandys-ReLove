@@ -73,6 +73,21 @@ pub fn take_redress(lead: usize) -> bool {
     REDRESS[lead].swap(false, Relaxed)
 }
 
+/// 1.3.3 (test b): "Reset Hair" and "Reset Outfit" pressed in VISE's menu (`orders`), each done once
+/// by the game's next frame (`wears::Lead::reset`).
+static ORDERS: Mutex<crate::orders::Orders> = Mutex::new(crate::orders::Orders::new());
+static RESET_HAIR: AtomicBool = AtomicBool::new(false);
+static RESET_OUTFIT: AtomicBool = AtomicBool::new(false);
+
+/// The resets pressed since last asked here: (hair, outfit).
+pub fn take_reset() -> (bool, bool) {
+    (RESET_HAIR.swap(false, Relaxed), RESET_OUTFIT.swap(false, Relaxed))
+}
+/// Whether one is waiting to be done.
+pub fn reset_waits() -> bool {
+    RESET_HAIR.load(Relaxed) || RESET_OUTFIT.load(Relaxed)
+}
+
 /// A session starts: the two are who the file and the menu say by now.
 pub fn session_starts() {
     for lead in 0..LEADS {
@@ -350,6 +365,32 @@ pub fn reload() -> Option<String> {
     }
     let after = summary();
     (after != before).then_some(after)
+}
+
+/// Ten times a second, from the mod's own thread.
+pub fn resets() {
+    // The resets pressed in VISE's menu since the last read: done only while the mod is on and
+    // Lucia is Mandy, and never later.
+    let asked = {
+        let mut orders = ORDERS.lock().unwrap_or_else(|e| e.into_inner());
+        let now = crate::orders::read(orders.taken());
+        orders.take(now)
+    };
+    if asked.any() {
+        let done = asked.able(!restore(), character(0).key == crate::roster::MANDY);
+        let what = match (asked.hair, asked.outfit) {
+            (true, true) => "Reset Hair and Reset Outfit",
+            (true, false) => "Reset Hair",
+            _ => "Reset Outfit",
+        };
+        crate::log(&format!("menu: {what} pressed in VISE's menu: {}", if done.any() { "done in the game's next frame" } else { "nothing done, the mod is off or Lucia is not Mandy" }));
+        if done.hair {
+            RESET_HAIR.store(true, Relaxed);
+        }
+        if done.outfit {
+            RESET_OUTFIT.store(true, Relaxed);
+        }
+    }
 }
 
 /// Writes the file with the current values (to a new file, then put in place, so that a read

@@ -22,11 +22,15 @@ mod letters;
 mod mem;
 mod men;
 mod menu;
+mod mirror;
+mod orders;
 mod people;
+mod remembered;
 mod roster;
 mod settings;
 mod slots;
 mod style;
+mod tile;
 mod wears;
 mod zrox;
 
@@ -40,10 +44,11 @@ use windows_sys::core::BOOL;
 use windows_sys::Win32::Foundation::{HMODULE, SYSTEMTIME, TRUE};
 use windows_sys::Win32::System::Diagnostics::Debug::ReadProcessMemory;
 use windows_sys::Win32::System::LibraryLoader::{
-    DisableThreadLibraryCalls, GetModuleFileNameW, GetProcAddress, LoadLibraryW,
+    DisableThreadLibraryCalls, GetModuleFileNameW, GetModuleHandleW, GetProcAddress, LoadLibraryW,
 };
 use windows_sys::Win32::System::Memory::{
-    MEMORY_BASIC_INFORMATION, MEM_COMMIT, PAGE_GUARD, PAGE_NOACCESS, VirtualQuery,
+    MEMORY_BASIC_INFORMATION, MEM_COMMIT, PAGE_EXECUTE, PAGE_EXECUTE_READ, PAGE_EXECUTE_READWRITE,
+    PAGE_EXECUTE_WRITECOPY, PAGE_GUARD, PAGE_NOACCESS, VirtualQuery,
 };
 use windows_sys::Win32::System::SystemInformation::{GetLocalTime, GetSystemDirectoryW};
 use windows_sys::Win32::System::SystemServices::DLL_PROCESS_ATTACH;
@@ -51,7 +56,7 @@ use windows_sys::Win32::Foundation::{GetLastError, ERROR_ALREADY_EXISTS};
 use windows_sys::Win32::System::Threading::{CreateMutexW, CreateThread, GetCurrentProcess, GetCurrentProcessId};
 
 
-const VERSION: &str = "alpha 2.0, Mandy's ReLove 1.3.0+FortuN radio name fix, Mandy's own model with Lucia's clothes (the two change places), her letter on the map";
+const VERSION: &str = "alpha 2.0, Mandy's ReLove 1.3.3+FortuN radio name fix";
 
 /// The game this is for: game_scarlett_master.exe of the Xbox version 1.0.2.1, by its PE header.
 const GAME_MACHINE: u16 = 0x8664;
@@ -123,6 +128,7 @@ struct ViseHost {
 
 /// Every frame, on the game's script thread.
 unsafe extern "C" fn vise_tick(_user: *mut c_void, _seconds: f64) {
+    wears::frame();
     called::frame(true);
 }
 
@@ -225,22 +231,44 @@ unsafe extern "system" fn worker(_: *mut c_void) -> u32 {
         host.display(),
         GetCurrentProcessId()
     ));
+    // 1.3.3: who else is in the process, for reports from other runners.
+    log(&format!("runner: {}", runner_said()));
 
     // The game's image: looked for every 0.25 s for up to five minutes (the runtime maps it
     // some time after the start).
     let mut game = 0usize;
-    for _ in 0..1200 {
-        if let Some(base) = find_game() {
+    let mut seen = Seen::default();
+    let mut how = "";
+    for i in 0..1200 {
+        if let Some(base) = find_game(&mut seen) {
             game = base;
+            how = "by its header";
             break;
+        }
+        // 1.3.3: after ten seconds, also an image whose header a runner left out or changed: told
+        // by this build's code at every hook's place.
+        if i >= 40 {
+            if let Some(base) = find_game_by_code() {
+                game = base;
+                how = "by its code alone (its header is not the game's)";
+                break;
+            }
+        }
+        if i == 40 {
+            if let Some(line) = seen.said() {
+                log(&format!("still looking for the game after 10 s: {line}"));
+            }
         }
         std::thread::sleep(Duration::from_millis(250));
     }
     if game == 0 {
-        log("game NOT found within five minutes (another game version?): the mod stays off");
+        log(&format!(
+            "game NOT found within five minutes, the mod stays off: {}",
+            seen.said().unwrap_or_else(|| "no image of game_scarlett_master.exe 1.0.2.1 in this process (another game, or a runner that maps it in a way not known)".to_string())
+        ));
         return 0;
     }
-    log(&format!("game found at 0x{game:X} (game_scarlett_master.exe 1.0.2.1)"));
+    log(&format!("game found at 0x{game:X} (game_scarlett_master.exe 1.0.2.1), {how}; {}", image_named(game)));
     if let Some(line) = settings::reload() {
         log(&line);
     }
@@ -263,37 +291,89 @@ unsafe extern "system" fn worker(_: *mut c_void) -> u32 {
         log("the game's code never looked as this build has it: the mod stays off");
     }
 
-    // From now on: the settings file, read again every second.
+    // From now on: the settings file, read again every second, and what is pressed in VISE's menu.
     loop {
         if let Some(line) = settings::reload() {
             log(&line);
         }
-        std::thread::sleep(Duration::from_secs(1));
+        for _ in 0..10 {
+            settings::resets();
+            std::thread::sleep(Duration::from_millis(100));
+        }
     }
 }
-/// Walks this process's memory for the start of a mapped image whose PE header is the game's.
-/// Headers are read with ReadProcessMemory, so a page that goes away meanwhile is only a failed
-/// read.
-unsafe fn find_game() -> Option<usize> {
-    let process = GetCurrentProcess();
+/// 1.3.3: what the search for the game saw that was not it, for the log.
+#[derive(Default)]
+struct Seen {
+    /// A big x64 image that is not this build of the game: (where, timestamp, size of image).
+    other: Option<(usize, u32, u32)>,
+    /// The game's header where its code is not as this build has it.
+    header_only: Option<usize>,
+}
+
+impl Seen {
+    fn said(&self) -> Option<String> {
+        if let Some(at) = self.header_only {
+            return Some(format!(
+                "the game's header is at 0x{at:X} but its code is not as this build has it (a copy of the file, or code changed by the runner or another mod)"
+            ));
+        }
+        self.other.map(|(at, stamp, size)| {
+            format!(
+                "game version not supported: an image at 0x{at:X} has timestamp {stamp:08X} and size {size:X}; this build is for 1.0.2.1 (timestamp {GAME_TIMESTAMP:08X}, size {GAME_SIZE_OF_IMAGE:X})"
+            )
+        })
+    }
+}
+
+/// The runner, VISE and the game's module as Windows' loader knows them, for the log.
+unsafe fn runner_said() -> String {
+    let named = |name: &str| {
+        let wide: Vec<u16> = name.encode_utf16().chain([0]).collect();
+        let module = GetModuleHandleW(wide.as_ptr());
+        if module.is_null() { None } else { Some(module_path(module)) }
+    };
+    let vise = named("vise_core.dll").map_or("no VISE core".to_string(), |p| format!("VISE core {}", p.display()));
+    let game = named("game_scarlett_master.exe").map_or("the game is not a module of Windows' loader (yet)".to_string(), |p| format!("the game's module {}", p.display()));
+    format!("{vise}; {game}")
+}
+
+/// Whether the image at `base` is a DLL of Windows' loader.
+unsafe fn is_dll(base: usize) -> bool {
+    let mut buf = [0u16; 1024];
+    let n = GetModuleFileNameW(base as HMODULE, buf.as_mut_ptr(), buf.len() as u32) as usize;
+    n != 0 && String::from_utf16_lossy(&buf[..n.min(buf.len())]).to_ascii_lowercase().ends_with(".dll")
+}
+
+/// How the image at `base` is known to Windows' loader.
+unsafe fn image_named(base: usize) -> String {
+    let mut buf = [0u16; 1024];
+    let n = GetModuleFileNameW(base as HMODULE, buf.as_mut_ptr(), buf.len() as u32) as usize;
+    if n == 0 {
+        "mapped by the runner itself, no module of Windows' loader".to_string()
+    } else {
+        format!("the module {}", String::from_utf16_lossy(&buf[..n.min(buf.len())]))
+    }
+}
+
+/// 1.3.3: the start of an allocation that holds executable code and has this build's code at
+/// every hook's place, header or not (a runner may leave the header out or write its own).
+unsafe fn find_game_by_code() -> Option<usize> {
+    const EXECUTABLE: u32 = PAGE_EXECUTE | PAGE_EXECUTE_READ | PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY;
     let mut addr = 0x10000usize;
     let mut info: MEMORY_BASIC_INFORMATION = std::mem::zeroed();
+    let mut tried: Vec<usize> = Vec::new();
     while addr < 0x7FFF_FFFF_0000 {
         if VirtualQuery(addr as *const c_void, &mut info, std::mem::size_of::<MEMORY_BASIC_INFORMATION>()) == 0 {
             break;
         }
-        let base = info.BaseAddress as usize;
-        let size = info.RegionSize;
-        // Not only allocation starts: a runtime may map the image inside a larger reservation.
-        if info.State == MEM_COMMIT
-            && info.Protect & (PAGE_NOACCESS | PAGE_GUARD) == 0
-            && size >= 0x1000
-            && is_game_header(process, base)
-            // A copy of the file (Darner keeps one) has the same header: only the mapped image
-            // has this build's code at the hooks' places.
-            && wears::code_ready(base)
-        {
-            return Some(base);
+        let (base, size) = (info.BaseAddress as usize, info.RegionSize);
+        let start = info.AllocationBase as usize;
+        if info.State == MEM_COMMIT && info.Protect & EXECUTABLE != 0 && start >= 0x10000 && !tried.contains(&start) {
+            tried.push(start);
+            if wears::code_ready(start) {
+                return Some(start);
+            }
         }
         let next = base.saturating_add(size);
         if next <= addr {
@@ -304,24 +384,104 @@ unsafe fn find_game() -> Option<usize> {
     None
 }
 
-unsafe fn is_game_header(process: *mut c_void, base: usize) -> bool {
+/// Walks this process's memory for the start of a mapped image whose PE header is the game's.
+/// Headers are read with ReadProcessMemory, so a page that goes away meanwhile is only a failed
+/// read.
+unsafe fn find_game(seen: &mut Seen) -> Option<usize> {
+    let process = GetCurrentProcess();
+    let mut addr = 0x10000usize;
+    let mut info: MEMORY_BASIC_INFORMATION = std::mem::zeroed();
+    while addr < 0x7FFF_FFFF_0000 {
+        if VirtualQuery(addr as *const c_void, &mut info, std::mem::size_of::<MEMORY_BASIC_INFORMATION>()) == 0 {
+            break;
+        }
+        let base = info.BaseAddress as usize;
+        let size = info.RegionSize;
+        // Not only allocation starts: a runtime may map the image inside a larger reservation.
+        if info.State == MEM_COMMIT && info.Protect & (PAGE_NOACCESS | PAGE_GUARD) == 0 && size >= 0x1000 {
+            match pe_header(process, base) {
+                // A copy of the file (Darner keeps one) has the same header: only the mapped image
+                // has this build's code at the hooks' places.
+                Some(h) if is_this_game(h) => {
+                    if wears::code_ready(base) {
+                        return Some(base);
+                    }
+                    seen.header_only.get_or_insert(base);
+                }
+                // Not a DLL (a graphics driver's may be as big).
+                Some((machine, stamp, image)) if machine == GAME_MACHINE && image >= 0x0800_0000 && !is_dll(base) => {
+                    seen.other.get_or_insert((base, stamp, image));
+                }
+                _ => {}
+            }
+        }
+        let next = base.saturating_add(size);
+        if next <= addr {
+            break;
+        }
+        addr = next;
+    }
+    None
+}
+
+/// The machine, timestamp and size of image of the PE header at `base`, if there is one.
+unsafe fn pe_header(process: *mut c_void, base: usize) -> Option<(u16, u32, u32)> {
     let mut h = [0u8; 0x400];
     let mut read = 0usize;
     if ReadProcessMemory(process, base as *const c_void, h.as_mut_ptr().cast(), h.len(), &mut read) == 0
         || read != h.len()
     {
-        return false;
+        return None;
     }
-    if &h[..2] != b"MZ" {
-        return false;
+    header_of(&h)
+}
+
+fn header_of(h: &[u8]) -> Option<(u16, u32, u32)> {
+    if h.len() < 0x40 || &h[..2] != b"MZ" {
+        return None;
     }
     let pe = u32::from_le_bytes([h[0x3c], h[0x3d], h[0x3e], h[0x3f]]) as usize;
-    if pe + 24 + 60 > h.len() || &h[pe..pe + 4] != b"PE\0\0" {
-        return false;
+    if pe.checked_add(24 + 60).is_none_or(|end| end > h.len()) || &h[pe..pe + 4] != b"PE\0\0" {
+        return None;
     }
     let u16_at = |o: usize| u16::from_le_bytes([h[o], h[o + 1]]);
     let u32_at = |o: usize| u32::from_le_bytes([h[o], h[o + 1], h[o + 2], h[o + 3]]);
-    u16_at(pe + 4) == GAME_MACHINE
-        && u32_at(pe + 8) == GAME_TIMESTAMP
-        && u32_at(pe + 24 + 56) == GAME_SIZE_OF_IMAGE
+    Some((u16_at(pe + 4), u32_at(pe + 8), u32_at(pe + 24 + 56)))
+}
+
+fn is_this_game(header: (u16, u32, u32)) -> bool {
+    header == (GAME_MACHINE, GAME_TIMESTAMP, GAME_SIZE_OF_IMAGE)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn header(machine: u16, stamp: u32, size: u32) -> Vec<u8> {
+        let mut h = vec![0u8; 0x400];
+        h[..2].copy_from_slice(b"MZ");
+        h[0x3c..0x40].copy_from_slice(&0x100u32.to_le_bytes());
+        h[0x100..0x104].copy_from_slice(b"PE\0\0");
+        h[0x104..0x106].copy_from_slice(&machine.to_le_bytes());
+        h[0x108..0x10c].copy_from_slice(&stamp.to_le_bytes());
+        h[0x100 + 24 + 56..0x100 + 24 + 60].copy_from_slice(&size.to_le_bytes());
+        h
+    }
+
+    /// 1.3.3: the game told by its header, another version of it told apart, and no header at all.
+    #[test]
+    fn the_games_header() {
+        let game = header_of(&header(GAME_MACHINE, GAME_TIMESTAMP, GAME_SIZE_OF_IMAGE)).unwrap();
+        assert!(is_this_game(game));
+        let other = header_of(&header(GAME_MACHINE, 0x6B00_0000, 0x0B10_0000)).unwrap();
+        assert!(!is_this_game(other));
+        assert_eq!(other, (GAME_MACHINE, 0x6B00_0000, 0x0B10_0000));
+        let mut bad = header(GAME_MACHINE, GAME_TIMESTAMP, GAME_SIZE_OF_IMAGE);
+        bad[0x3c..0x40].copy_from_slice(&0x3F0u32.to_le_bytes());
+        assert_eq!(header_of(&bad), None);
+        bad[0x3c..0x40].copy_from_slice(&u32::MAX.to_le_bytes());
+        assert_eq!(header_of(&bad), None);
+        assert_eq!(header_of(&[0u8; 0x400]), None);
+        assert_eq!(header_of(b"MZ"), None);
+    }
 }
