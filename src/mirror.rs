@@ -88,7 +88,6 @@ unsafe extern "C" fn options(regs: *mut Regs) {
         return;
     }
     crate::remembered::tell(BASE.load(Relaxed));
-    crate::tile::opened();
     let known = LISTS.lock().ok().and_then(|l| l.iter().find(|l| (l.0, l.1) == (at, n)).map(|l| l.2));
     let mut list = vec![0u8; n * EACH];
     if !mem::bytes(at, &mut list) {
@@ -145,9 +144,9 @@ pub fn install(base: usize) {
             hook::redirect_call(base + TO_BE_HAD_SITE, base + TO_BE_HAD, to_be_had, true, "an option to be had")?,
         ])
     };
+    crate::tile::install(base);
     match patches().and_then(|p| hook::write_live(&p)) {
         Ok(()) => {
-            crate::tile::install(base);
             say(format_args!("mirror: 2 hooks placed"));
         }
         Err(e) => say(format_args!("mirror: NOT placed, the salon and the mirror have the game's options only: {e}")),

@@ -109,6 +109,9 @@ struct Put {
 
 #[derive(Default)]
 struct Names {
+    /// The game's texts are in: it can be asked for pictures too (1.3.5: told apart from the names,
+    /// which `names = off` leaves alone).
+    ready: bool,
     at: usize,
     keys: Keys,
     /// The texts looked after with these two: those that name any of them, and those still changed for
@@ -117,6 +120,10 @@ struct Names {
     /// Each lead's name and that of who has changed places with them, in the game's language; `None`
     /// with nobody, and until both are read.
     names: [Option<(String, String)>; settings::LEADS],
+    /// Whether the hairstyle that stands for Mandy's own hair is hers now, and her name in the game's
+    /// language (1.3.5: told apart from the names, which `names = off` leaves alone).
+    hair: bool,
+    hers: Option<String>,
     put: HashMap<u32, Put>,
     /// What was made of a text, so that it is made once: the words it was made from, and ours.
     made: HashMap<(u32, Keys), (String, usize)>,
@@ -206,9 +213,6 @@ fn named_too(key: u64) -> &'static [u32] {
 fn texts(keys: Keys) -> Vec<u32> {
     let mut all = NAMED.to_vec();
     all.extend(named_too(keys[0]));
-    if keys[0] == roster::MANDY {
-        all.push(mirror::LABEL);
-    }
     if let Some(m) = men::of(keys[1]) {
         all.extend(men::JASONS.iter().chain(m.named));
     }
@@ -344,13 +348,13 @@ impl Names {
         let Some(now) = mem::u64(entry + 8).map(|w| w as usize) else { return };
         let ours = self.put.get(&label).filter(|p| p.ours == now);
         if let Some(p) = ours {
-            if p.keys == self.keys {
+            if p.keys == self.keys && (label != mirror::LABEL || self.hair) {
                 self.changed += 1;
                 return;
             }
         }
         let theirs = ours.map_or(now, |p| p.theirs);
-        let new = if self.names.iter().all(Option::is_none) {
+        let new = if label == mirror::LABEL && !self.hair || label != mirror::LABEL && self.names.iter().all(Option::is_none) {
             None
         } else {
             words_at(theirs).and_then(|words| match self.made.get(&(label, self.keys)) {
@@ -368,8 +372,8 @@ impl Names {
                         now = renamed(now.as_deref().unwrap_or(&words), own, other, short).or(now);
                     }
                     // The hairstyle that stands for her own hair is called by her name, and "Default".
-                    if label == mirror::LABEL && self.keys[0] == roster::MANDY {
-                        now = self.names[0].as_ref().map(|n| hairstyles_name(&n.1));
+                    if label == mirror::LABEL {
+                        now = self.hers.as_deref().map(hairstyles_name);
                     }
                     let made = std::ffi::CString::new(now?).ok()?.into_raw() as usize;
                     self.made.insert((label, self.keys), (words, made));
@@ -394,12 +398,18 @@ impl Names {
     }
 
     /// Some of the texts, again and again: the game lets go of its texts and loads them anew.
-    unsafe fn frame(&mut self, base: usize, keys: Keys) {
-        if keys != self.keys || self.all.is_empty() {
+    unsafe fn frame(&mut self, base: usize, keys: Keys, hair: bool) {
+        if keys != self.keys || hair != self.hair || self.all.is_empty() {
             self.keys = keys;
+            self.hair = hair;
+            self.hers = None;
             self.names = [None, None];
             self.at = 0;
             self.all = texts(keys);
+            if hair {
+                self.all.push(mirror::LABEL);
+                self.all.sort_unstable();
+            }
             // Those of the ones before have their own words back.
             let more: Vec<u32> = self.put.keys().filter(|l| self.all.binary_search(l).is_err()).copied().collect();
             self.all.extend(more);
@@ -412,6 +422,8 @@ impl Names {
             self.changed = 0;
             // Read again each time around: the language can be changed in the settings.
             let lucia = unsafe { self.own_words(base, LUCIAS_NAME) };
+            self.ready = lucia.is_some();
+            self.hers = if hair { unsafe { self.own_words(base, MANDYS_NAME) } } else { None };
             self.names = match &lucia {
                 None => [None, None],
                 Some(lucia) => {
@@ -457,11 +469,6 @@ pub fn frame(by_vise: bool) {
         return;
     }
     crate::letters::frame();
-    if crate::tile::waited_for() {
-        let base = BASE.load(Relaxed);
-        crate::tile::clean(base);
-        crate::tile::frame(base);
-    }
     let keys = if settings::restore() || !settings::swap_places() { [0; settings::LEADS] } else { [settings::character(0).key, settings::character(1).key] };
     pictures(keys);
     if !NAMES_ON.load(Relaxed) {
@@ -470,9 +477,12 @@ pub fn frame(by_vise: bool) {
     if let Ok(mut names) = NAMES.lock() {
         // SAFETY: the routines' code was checked in `install`.
         let names = names.get_or_insert_with(Names::default);
-        unsafe { names.frame(BASE.load(Relaxed), keys) };
+        // 1.3.5: `names = off` leaves the game's own, as with the mod off; the pictures still change.
+        let named = if settings::names() { keys } else { [0; settings::LEADS] };
+        let hair = !settings::restore() && settings::character(0).key == roster::MANDY;
+        unsafe { names.frame(BASE.load(Relaxed), named, hair) };
         // Before that the game may not be ready to be asked for anything.
-        if names.names.iter().all(Option::is_none) || !KEEP_ON.load(Relaxed) {
+        if !names.ready || keys == [0; settings::LEADS] || !KEEP_ON.load(Relaxed) {
             return;
         }
     }

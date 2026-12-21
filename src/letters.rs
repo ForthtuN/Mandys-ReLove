@@ -59,10 +59,11 @@ fn letter_of(id: &str) -> u32 {
 pub fn frame() {
     for lead in 0..settings::LEADS {
         let who = settings::character(lead);
-        let on = !settings::restore() && settings::swap_places() && who.key != 0;
+        let on = !settings::restore() && settings::swap_places() && settings::map_letter() && who.key != 0;
         let letter = if on { letter_of(who.id) } else { 0 };
-        if NOW[lead].swap(letter, Relaxed) != letter && letter != 0 {
-            say(format_args!("letters: {}'s markers show {}'s letter", ["Lucia", "Jason"][lead], who.name));
+        if NOW[lead].swap(letter, Relaxed) != letter {
+            let (name, whose) = (["Lucia", "Jason"][lead], if letter == 0 { "their own" } else { who.name });
+            say(format_args!("letters: {name}'s markers show {whose}{} letter", if letter == 0 { "" } else { "'s" }));
         }
     }
 }

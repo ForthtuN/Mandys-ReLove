@@ -8,6 +8,8 @@
 //! the file of the run before is still there: its last press was done again at every start, and
 //! after it as many presses did nothing as there had been in that run (44 of them on 2026-12-18).
 //! So a press is told here by when the file was written. What the two do is in `wears::Lead::reset`.
+//!
+//! 1.3.5: two switches on the same page, for the settings `names` and `map_letter` (`Switch`).
 
 use std::time::SystemTime;
 
@@ -16,6 +18,15 @@ use std::time::SystemTime;
 pub struct Asked {
     pub hair: bool,
     pub outfit: bool,
+    /// A switch of the page, and what it was turned to.
+    pub switch: Option<(Switch, bool)>,
+}
+
+/// The settings that have a switch on the page.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Switch {
+    Names,
+    MapLetter,
 }
 
 impl Asked {
@@ -86,7 +97,13 @@ fn parse(text: &str) -> Option<Asked> {
         return Some(Asked::default());
     }
     let item = crate::menu::value(text, "item_id");
-    Some(Asked { hair: item == Some("reset_hair"), outfit: item == Some("reset_outfit") })
+    let on = crate::menu::value(text, "value").and_then(|v| v.parse().ok());
+    let switch = match item {
+        Some("names") => Some(Switch::Names),
+        Some("map_letter") => Some(Switch::MapLetter),
+        _ => None,
+    };
+    Some(Asked { hair: item == Some("reset_hair"), outfit: item == Some("reset_outfit"), switch: switch.zip(on) })
 }
 
 #[cfg(test)]
@@ -94,9 +111,9 @@ mod tests {
     use super::*;
     use std::time::Duration;
 
-    const HAIR: Asked = Asked { hair: true, outfit: false };
-    const OUTFIT: Asked = Asked { hair: false, outfit: true };
-    const NONE: Asked = Asked { hair: false, outfit: false };
+    const HAIR: Asked = Asked { hair: true, outfit: false, switch: None };
+    const OUTFIT: Asked = Asked { hair: false, outfit: true, switch: None };
+    const NONE: Asked = Asked { hair: false, outfit: false, switch: None };
 
     fn at(s: u64, asked: Asked) -> Read {
         Some((SystemTime::UNIX_EPOCH + Duration::from_secs(s), Some(asked)))
@@ -111,6 +128,21 @@ mod tests {
         assert_eq!(parse(&file.replace("mandys_relove", "another")), Some(NONE));
         assert_eq!(parse(&file[..40]), None);
         assert_eq!(parse(""), None);
+    }
+
+    /// The two switches: each with what it was turned to, and no reset with them.
+    #[test]
+    fn a_switch_is_turned() {
+        let file = "{\n  \"seq\": 3,\n  \"menu_id\": \"mandys_relove\",\n  \"item_id\": \"names\",\n  \"type\": \"toggle\",\n  \"value\": false\n}\n";
+        let turned = |which, on| Some(Asked { switch: Some((which, on)), ..NONE });
+        assert_eq!(parse(file), turned(Switch::Names, false));
+        assert_eq!(parse(&file.replace("false", "true")), turned(Switch::Names, true));
+        assert_eq!(parse(&file.replace("names", "map_letter")), turned(Switch::MapLetter, false));
+        assert_eq!(parse(&file.replace("mandys_relove", "another")), Some(NONE));
+        assert!(!parse(file).unwrap().any());
+        // The page has both, by the same names.
+        let script = include_str!("../menu/mandys-relove-reset.luau");
+        assert!(script.contains("\"names\"") && script.contains("\"map_letter\""));
     }
 
     /// What an earlier run of the game left is not done again, and the first press after it is done,

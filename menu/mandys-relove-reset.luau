@@ -5,14 +5,14 @@
 -- (plugins/mandy-love.asi) reads what is pressed from the file VISE's menu writes, and does it once,
 -- only while the mod is on and Lucia is Mandy. Nothing is drawn: the page is VISE's own.
 --
--- It also gives Mandy's own hairstyle its picture in the salon and the mirror, the one in the folder
--- `mandys-relove` beside this file. The mod says when one of the two is open; only then is the picture
--- in the game, and never while a save is loading.
+-- 1.3.5: two switches, for the settings `names` and `map_letter`. They work the same way. VISE's menu
+-- takes a switch's state only the first time it sees it, and keeps its own from then on: so they are put
+-- in once the mod says how the settings are, and never written again.
 
 local MenuBridge = require("menu_bridge")
 
 local bridge = MenuBridge.new()
-local page = bridge:add_menu("mandys_relove", "Mandy's RL", "Mandy's ReLove: give Mandy her own look back.")
+local page = bridge:add_menu("mandys_relove", "Mandy's RL", "Mandy's ReLove: give Mandy her own look back, and choose the names and the letter on the map.")
 page:add_action(
     "reset_hair",
     "Reset Hair",
@@ -25,87 +25,40 @@ page:add_action(
 )
 bridge:sync(true)
 
--- Where the mod says it: "MNDY", 2, whether the picture is wanted, whether it can be given back.
--- The second: VISE 0.4.0 may leave a mark on a picture that stops the game when it is given back,
--- and the mod takes it off first.
+-- Where the mod says how its settings are: "MNDY", and at +16 the switches.
 local BOARD = 0x4D524C000000
 local MARK = 0x59444E4D
-local FILE = "mandys-relove/hair-default.png"
-local NAME = "mandys_relove_hair"
-local LOADING = { "SCRIPT::_SAVEGAME_IS_LOAD_PENDING", "DLC::GET_IS_LOADING_SCREEN_ACTIVE" }
 
-local ours: string? = nil
-local tries, wait = 0, 0
-
-local function says(): (boolean, boolean)
-    local ok, page = pcall((vise :: any).memory.read, BOARD, 16)
-    if not ok or page == nil or buffer.readu32(page, 0) ~= MARK or buffer.readu32(page, 4) ~= 2 then
-        return false, false
-    end
-    return buffer.readu32(page, 8) == 1, buffer.readu32(page, 12) == 1
-end
-
--- A question that cannot be asked counts as loading: then there is no picture of ours.
-local function save_loading(): boolean
-    for _, name in ipairs(LOADING) do
-        local ok, yes = pcall(vise.native.call, name, "->b")
-        if not ok or yes then
-            return true
-        end
-    end
-    return false
-end
-
-local function give_back()
-    local key = ours
-    local _, can_go = says()
-    if key ~= nil and can_go then
-        ours = nil
-        wait = 120
-        pcall((vise :: any).gameui.picture_release, key)
-        vise.log("mandys-relove: the hairstyle's picture is given back")
-    end
-end
-
-local function put()
-    local g = (vise :: any).gameui
-    if type(g) ~= "table" or type(g.picture_load) ~= "function" or type(g.picture_release) ~= "function" then
-        tries = 3
-        vise.log("mandys-relove: this VISE cannot load a picture: the hairstyle has the game's")
+-- The switches, as the mod has them (4: it says so, 1: names, 2: the letter). A mod without them says 0.
+local switches = false
+local function put_switches()
+    if switches then
         return
     end
-    tries += 1
-    wait = 120
-    local ok, key, why = pcall(g.picture_load, FILE, NAME)
-    if not ok or type(key) ~= "string" then
-        vise.log("mandys-relove: the hairstyle's picture was not loaded: " .. tostring(if ok then why else key))
+    local ok, said = pcall((vise :: any).memory.read, BOARD, 20)
+    if not ok or said == nil or buffer.readu32(said, 0) ~= MARK then
         return
     end
-    ours = key
-    tries = 0
-    vise.log("mandys-relove: the hairstyle's picture is loaded")
+    local on = buffer.readu32(said, 16)
+    if bit32.btest(on, 4) then
+        switches = true
+        page:add_toggle(
+            "names",
+            "Swap Names",
+            "On: Mandy and Lucia change names in the game's texts and prompts. Off: the game's own names; only the looks change. Needs swap_places = on in the settings.",
+            bit32.btest(on, 1)
+        )
+        page:add_toggle(
+            "map_letter",
+            "Mandy's M on the Map",
+            "On: Mandy's M in place of Lucia's L. Off: Lucia's L stays. Needs swap_places = on in the settings.",
+            bit32.btest(on, 2)
+        )
+    end
 end
 
 vise.on_tick(function(_dt: number)
     -- Put in again until VISE's menu has it (it may not be there yet at the start).
+    put_switches()
     bridge:sync()
-
-    if wait > 0 then
-        wait -= 1
-    end
-    local want = says()
-    if not want then
-        tries = 0
-    end
-    if ours ~= nil then
-        if not want or save_loading() then
-            give_back()
-        end
-    elseif want and tries < 3 and wait == 0 and not save_loading() then
-        put()
-    end
-end)
-
-vise.on_unload(function()
-    give_back()
 end)

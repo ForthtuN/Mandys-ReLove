@@ -14,7 +14,7 @@ It is based on [Mandy Love](https://github.com/Cosatal/Mandy-love) by Cosatal.
 ## DISCLAIMER
 
 - This is a free, unofficial fan project. It is not affiliated with, endorsed by or sponsored by Rockstar Games or Take-Two Interactive. Grand Theft Auto and its characters belong to their owners.
-- It contains no models or audio of the game. One small picture comes from it, the mannequin shown for "Mandy Default" in the hairstyle lists (`mandys-relove/hair-default.png`); without it the mod works the same. It has its own code, the numbers that identify pieces and places the game already has, and a few bytes used only to recognise the supported game version.
+- It contains no models, pictures or audio of the game. It has its own code, the numbers that identify pieces and places the game already has, and a few bytes used only to recognise the supported game version.
 - It does not include, link to or help to obtain the game. You need your own copy.
 - It is for the story mode only. It does not touch online play and gives no advantage over other players.
 - The PowerShell scripts in `tools` are optional helpers from the original authors that generated parts of the source. They are not part of the compiled mod, and you do not need to run them.
@@ -22,9 +22,18 @@ It is based on [Mandy Love](https://github.com/Cosatal/Mandy-love) by Cosatal.
 
 If you own any of the material and have a concern, please open an issue.
 
+## New in 1.3.5
+
+- Added: two switches on the page Mandy's RL of VISE's menu, Swap Names and Mandy's M on the Map, to keep the game's own names and Lucia's L. They work without restarting the game. The pictures in the phone stay changed, as part of the looks. If you change the file by hand while the game is open, the switches show it after the next start.
+- Added: three settings in `protagonist-swap.ini`, the same two and one more. `map_letter = off` keeps Lucia's L on the map. `names = off` keeps the game's own names. `ankle_monitor = off` hides the ankle monitor for the whole game.
+- Fixed: Lucia's ankle monitor stayed on after the story had taken it off. It now follows the story, also in saves that already had the problem. Reset Outfit keeps it in the first chapter.
+- Fixed: "Mandy Default" could show the picture of another hairstyle in the salon and the mirror. It now uses a picture the game already has, so it no longer needs VISE or the folder `mandys-relove`, which can be deleted.
+- Fixed: in the salon, passing over "Mandy Default" could take away a hairstyle you had already chosen.
+- Fixed: after removing the mod, Lucia could be invisible except for her eyes, teeth and clothes. See "Removing the mod".
+
 ## New in 1.3.3
 
-- Added: Reset Hair and Reset Outfit, on the page Mandy's RL of VISE's menu. They give Mandy her own look back. Needs `mandys-relove-reset.luau` and the folder `mandys-relove` in VISE's `scripts` folder.
+- Added: Reset Hair and Reset Outfit, on the page Mandy's RL of VISE's menu. They give Mandy her own look back. Needs `mandys-relove-reset.luau` in VISE's `scripts` folder.
 - Added: Mandy's own hairstyle, "Mandy Default", first in the lists of the salon and the mirror.
 - Fixed: make-up picked at the salon or the mirror could stay hidden until another option was chosen.
 - Fixed: after looking at about 48 outfits in a shop or the wardrobe, new clothes and make-up stopped working and Mandy went back to her first outfit until the next load. Thanks to tmntanno and Guanzhw for the fixes.
@@ -64,6 +73,7 @@ Only one computer: the Xbox version 1.0.2.1, vodka 0.7.3 and VISE 0.4.0, with an
 
 ## Known limits
 
+- A few small icons of the map can still show Lucia's L, such as the one on her car. The game has no small M for them.
 - Spoken lines and their subtitles still say Lucia. Photos the game already has, such as those sent in messages, still show her.
 - The small face on the mission card still shows Lucia. The game has no picture of Mandy in that style.
 - If something goes wrong with Mandy's model, `lucia_body = own` goes back to Lucia's model in Mandy's look, from the next load.
@@ -73,11 +83,21 @@ Only one computer: the Xbox version 1.0.2.1, vodka 0.7.3 and VISE 0.4.0, with an
 Back up your saves first. Then copy into the folder of VODKA:
 
 - `mod/mandy-love.asi` into `plugins`.
-- `menu/mandys-relove-reset.luau` and the folder `menu/mandys-relove` into `scripts`. They are for the page Mandy's RL and the picture of "Mandy Default"; the rest of the mod works without them.
+- `menu/mandys-relove-reset.luau` into `scripts`. It is for the page Mandy's RL; the rest of the mod works without it.
 
 In the zip of the release they are already in `plugins` and `scripts`. The settings are in `protagonist-swap.ini`, written beside it on the first run.
 
-Before removing the mod, set `mod = off`, save and load once.
+## Removing the mod
+
+Do not just delete the file: your save has Mandy's body in it, and without the mod Lucia would be invisible. If that already happened, put the mod back and follow these steps.
+
+1. Back up your saves.
+2. Set `mod = off` in `protagonist-swap.ini`, with the game closed. If the file is not there, start the game once with the mod, close it, and look again.
+3. Load your save and play as Lucia. Wait about a minute, then change her clothes at the wardrobe.
+4. Open `protagonist-swap.log`, beside the mod, and find the last line with `removal:`. It must say the body is `Lucia's own`. If it does not, change her clothes again and look once more.
+5. Save in a new slot, close the game and remove the mod.
+
+Do not go by how she looks: with the mod there she looks right also when a save made then would not be clean. Her hairstyle and make-up go back to Lucia's own.
 
 ## Build
 

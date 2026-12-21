@@ -144,6 +144,24 @@ fn more_text() -> String {
     if all.is_empty() { "none".into() } else { all.join(" ") }
 }
 
+/// 1.3.5: with the two changed over (`swap_places`), whether the map shows the character's letter for
+/// Lucia's, and whether the names change places. Asked for on the mod's page: some want only the looks.
+static MAP_LETTER: AtomicBool = AtomicBool::new(true);
+static NAMES: AtomicBool = AtomicBool::new(true);
+
+/// 1.3.5: on, Lucia's ankle monitor goes by the story; off, it is left out of every outfit.
+static ANKLE_MONITOR: AtomicBool = AtomicBool::new(true);
+
+pub fn ankle_monitor() -> bool {
+    ANKLE_MONITOR.load(Relaxed)
+}
+pub fn map_letter() -> bool {
+    MAP_LETTER.load(Relaxed)
+}
+pub fn names() -> bool {
+    NAMES.load(Relaxed)
+}
+
 pub fn lucia_hair() -> bool {
     LUCIA_HAIR.load(Relaxed)
 }
@@ -200,17 +218,20 @@ pub fn swap_places() -> bool {
 
 const HEAD: &str = "\
 ; The Protagonist Swap mod, Mandy's ReLove. Read again every second while the game runs: edit, save, it applies.
-; mod: on, or off (both leads as the game has them; set off, save and load once before removing the mod).
+; mod: on, or off (both leads as the game has them; before removing the mod, see Removing the mod in the README).
 ; lucia: mandy, or lucia (herself), applied at the next load.   lucia_look: Mandy's outfit, from 0 (she has 9).
 ; wardrobe: off (always the look above) or on (the game's wardrobe, barber and shops on Mandy).
 ; lucia_clothes: on, Lucia's own outfits (the save's, the story's) go on Mandy's body, clothes only (needs wardrobe = on); off, Mandy's own outfit in their place.
 ; lucia_hair: on, hairstyles, hair colours and make-up of the salon, the mirror and the story go on Mandy; off, her own hair and make-up come back at the next change of clothes or load.
 ; jason, jason_look, jason_wardrobe: Jason stays himself in Mandy's ReLove.
 ; swap_places: on, the characters played and the two leads change places: in the story (no doubles in scenes), in their names and in the phone; off, as the game has them.
+; map_letter: on, Mandy's M on the map; off, Lucia's L stays (needs swap_places = on to matter).
+; names: on, Mandy and Lucia change names; off, the game's own names stay (needs swap_places = on to matter).
 ; lucia_body: theirs, Lucia is built from Mandy's own model (her face and its animation), applied at the next load; own, Lucia's model in Mandy's look. jason_model: the same for Jason.
 ; lucia_known: on, while she has Mandy's own model the game takes that model for Lucia's (her speech needs it); off, as before. Applied at the next load.
 ; lucia_more: none. Trials only: one more word of Lucia's record for Mandy's (128), applied at the next load.
 ; menu_seq: kept by the mod; leave it as it is.
+; ankle_monitor: on, Lucia's ankle monitor shows while the story has her in it (the first chapter); off, never. Applied at the next change of clothes or load; turned on again, it comes back with the next outfit the story gives her.
 ; lucia_was_swapped, jason_was_swapped: kept by the mod (yes once that lead has played as someone else: only then is their own look given back).
 ";
 
@@ -221,7 +242,7 @@ pub fn file() -> Option<PathBuf> {
 fn text_now() -> String {
     let head: String = HEAD.lines().map(|l| format!("{l}\r\n")).collect();
     format!(
-        "{head}mod = {}\r\nlucia = {}\r\nlucia_look = {}\r\nwardrobe = {}\r\nlucia_clothes = {}\r\nlucia_hair = {}\r\njason = {}\r\njason_look = {}\r\njason_wardrobe = {}\r\nswap_places = {}\r\nlucia_was_swapped = {}\r\njason_was_swapped = {}\r\nlucia_body = {}\r\njason_model = {}\r\nlucia_known = {}\r\nlucia_more = {}\r\nmenu_seq = {}\r\n",
+        "{head}mod = {}\r\nlucia = {}\r\nlucia_look = {}\r\nwardrobe = {}\r\nlucia_clothes = {}\r\nlucia_hair = {}\r\njason = {}\r\njason_look = {}\r\njason_wardrobe = {}\r\nswap_places = {}\r\nmap_letter = {}\r\nnames = {}\r\nankle_monitor = {}\r\nlucia_was_swapped = {}\r\njason_was_swapped = {}\r\nlucia_body = {}\r\njason_model = {}\r\nlucia_known = {}\r\nlucia_more = {}\r\nmenu_seq = {}\r\n",
         if restore() { "off" } else { "on" },
         wanted(0).id,
         look(0),
@@ -232,6 +253,9 @@ fn text_now() -> String {
         look(1),
         if wardrobe(1) == Wardrobe::Off { "off" } else { "on" },
         if swap_places() { "on" } else { "off" },
+        if map_letter() { "on" } else { "off" },
+        if names() { "on" } else { "off" },
+        if ankle_monitor() { "on" } else { "off" },
         if swapped(0) { "yes" } else { "no" },
         if swapped(1) { "yes" } else { "no" },
         body_text(0),
@@ -244,7 +268,7 @@ fn text_now() -> String {
 
 fn summary() -> String {
     format!(
-        "settings: mod {}, Lucia as {} (from the next load: {}) look {}, wardrobe {:?}, Lucia's clothes {}, hair and make-up {}, known as Lucia {}, more words {}, Jason as {} (from the next load: {}) look {}, wardrobe {:?}, swap places {}",
+        "settings: mod {}, Lucia as {} (from the next load: {}) look {}, wardrobe {:?}, Lucia's clothes {}, hair and make-up {}, known as Lucia {}, more words {}, Jason as {} (from the next load: {}) look {}, wardrobe {:?}, swap places {}, map letter {}, names {}, ankle monitor {}",
         if restore() { "OFF" } else { "ON" },
         character(0).name,
         wanted(0).name,
@@ -258,7 +282,10 @@ fn summary() -> String {
         wanted(1).name,
         look(1),
         wardrobe(1),
-        if swap_places() { "ON" } else { "OFF" }
+        if swap_places() { "ON" } else { "OFF" },
+        if map_letter() { "ON" } else { "OFF" },
+        if names() { "ON" } else { "OFF" },
+        if ankle_monitor() { "ON" } else { "OFF" }
     )
 }
 
@@ -291,6 +318,9 @@ pub fn reload() -> Option<String> {
             ),
             "jason_wardrobe" => WARDROBE[1].store(if matches!(v.as_str(), "off" | "0") { 0 } else { 1 }, Relaxed),
             "swap_places" => PLACES.store(matches!(v.as_str(), "on" | "1"), Relaxed),
+            "map_letter" => MAP_LETTER.store(!matches!(v.as_str(), "off" | "0"), Relaxed),
+            "ankle_monitor" => ANKLE_MONITOR.store(!matches!(v.as_str(), "off" | "0"), Relaxed),
+            "names" => NAMES.store(!matches!(v.as_str(), "off" | "0"), Relaxed),
             "lucia_clothes" => LUCIA_CLOTHES.store(!matches!(v.as_str(), "off" | "0"), Relaxed),
             "menu_seq" => MENU_SEQ.store(v.parse().unwrap_or(0), Relaxed),
             "lucia_hair" => LUCIA_HAIR.store(!matches!(v.as_str(), "off" | "0"), Relaxed),
@@ -355,6 +385,10 @@ pub fn reload() -> Option<String> {
     }
     if !READ.swap(true, Relaxed) {
         session_starts();
+        // 1.3.5: a file of an earlier version gets the settings that are new.
+        if lacks_new(&text) {
+            save();
+        }
     }
     // A file of an earlier version, or one written by hand, with a character for Lucia: she has
     // played as someone else. Kept in the file from here on.
@@ -367,6 +401,11 @@ pub fn reload() -> Option<String> {
     (after != before).then_some(after)
 }
 
+/// Whether a settings file was written before the settings new in 1.3.5.
+fn lacks_new(text: &str) -> bool {
+    ["map_letter", "names", "ankle_monitor"].iter().any(|k| !text.lines().any(|l| l.split(';').next().and_then(|l| l.split_once('=')).is_some_and(|(n, _)| n.trim().eq_ignore_ascii_case(k))))
+}
+
 /// Ten times a second, from the mod's own thread.
 pub fn resets() {
     // The resets pressed in VISE's menu since the last read: done only while the mod is on and
@@ -376,6 +415,10 @@ pub fn resets() {
         let now = crate::orders::read(orders.taken());
         orders.take(now)
     };
+    if let Some((which, on)) = asked.switch {
+        turn(which, on);
+    }
+    crate::tile::switches(names(), map_letter());
     if asked.any() {
         let done = asked.able(!restore(), character(0).key == crate::roster::MANDY);
         let what = match (asked.hair, asked.outfit) {
@@ -393,12 +436,58 @@ pub fn resets() {
     }
 }
 
+/// 1.3.5: a switch turned on the page in VISE's menu: from the next frame, and kept in the file.
+/// Also while the mod is off: it is only a setting.
+fn turn(which: crate::orders::Switch, on: bool) {
+    // First what was written in the file since the last second, so that it is not lost.
+    if let Some(line) = reload() {
+        crate::log(&line);
+    }
+    let _held = FILE.lock().unwrap_or_else(|e| e.into_inner());
+    let (setting, what) = match which {
+        crate::orders::Switch::Names => (&NAMES, "names"),
+        crate::orders::Switch::MapLetter => (&MAP_LETTER, "map_letter"),
+    };
+    setting.store(on, Relaxed);
+    // Never over a file that cannot be read: what it says would be lost.
+    let readable = file().is_some_and(|f| !f.exists() || std::fs::read_to_string(f).is_ok());
+    // Another program may have it open for a moment.
+    let saved = readable && (0..3).any(|i| {
+        if i != 0 {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        save()
+    });
+    let state = if on { "ON" } else { "OFF" };
+    if saved {
+        crate::log(&format!("menu: {what} turned {state} in VISE's menu"));
+    } else {
+        crate::log(&format!("menu: {what} turned {state} in VISE's menu, but protagonist-swap.ini could not be written: it goes back to what the file says"));
+    }
+}
+
 /// Writes the file with the current values (to a new file, then put in place, so that a read
-/// never sees half of it). Called with [`FILE`] held.
-fn save() {
-    let Some(path) = file() else { return };
+/// never sees half of it). Called with [`FILE`] held. Whether it was written.
+fn save() -> bool {
+    let Some(path) = file() else { return false };
     let tmp = path.with_extension("ini.new");
-    if std::fs::write(&tmp, text_now()).is_ok() {
-        let _ = std::fs::rename(&tmp, &path);
+    let done = std::fs::write(&tmp, text_now()).is_ok() && std::fs::rename(&tmp, &path).is_ok();
+    if !done {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    done
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 1.3.5: only a file without the new settings is written again; a comment that names them is none.
+    #[test]
+    fn an_older_file_gets_the_new_settings() {
+        assert!(lacks_new("; names: on\r\nmod = on\r\nswap_places = on\r\n"));
+        assert!(lacks_new("map_letter = off\r\n"));
+        assert!(!lacks_new("map_letter = off\r\n Names = on ; as it was\r\nankle_monitor = on\r\n"));
+        assert!(!lacks_new(&text_now()));
     }
 }

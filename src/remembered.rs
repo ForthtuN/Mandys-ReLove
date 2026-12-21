@@ -189,6 +189,57 @@ fn kept(base: usize) -> Vec<(usize, u32)> {
     if as_read(base, &READERS) { kept_in(base + PEOPLE, base + LISTS) } else { Vec::new() }
 }
 
+/// The outfit that is Lucia's person (body, skin, hair), among those the game keeps for her.
+const PERSON: u32 = 0x3db5_f65a;
+
+/// 1.3.5: the pieces of Lucia's person as the game has it on record now. Only reads.
+pub fn person(base: usize) -> Option<Vec<u32>> {
+    if as_read(base, &READERS) { outfit_in(base + PEOPLE, base + LISTS, PERSON) } else { None }
+}
+
+/// What Lucia wears in bed, among the same outfits. The game gives it anew at each stage of the
+/// story (its own data has six), and only the first stage's has the ankle monitor in it.
+const IN_BED: u32 = 0x1116_fccb;
+/// The outfit the story gave her last. Read 2026-12-19 before and after the mission that takes the ankle
+/// monitor off: before, it is in it; after, not, while `IN_BED` still had it seven minutes later.
+const LAST_GIVEN: u32 = 0xebb9_51c3;
+
+/// 1.3.5: whether the story has Lucia in her ankle monitor (`monitor`) now. `None`: not known, or taken off
+/// with the stage not over yet. Only reads.
+pub fn in_monitor(base: usize, monitor: u32) -> Option<bool> {
+    if !as_read(base, &READERS) {
+        return None;
+    }
+    let has = |outfit| outfit_in(base + PEOPLE, base + LISTS, outfit).filter(|o| !o.is_empty()).map(|o| o.contains(&monitor));
+    worn_now(has(IN_BED), has(LAST_GIVEN))
+}
+
+fn worn_now(stage: Option<bool>, last: Option<bool>) -> Option<bool> {
+    match (stage, last) {
+        (Some(false), _) => Some(false),
+        (Some(true), Some(true)) => Some(true),
+        _ => None,
+    }
+}
+
+fn outfit_in(people: usize, lists: usize, outfit: u32) -> Option<Vec<u32>> {
+    let (first, n) = (mem::u64(people)?, u16_at(people + 8)?);
+    let her = (0..n.min(64)).map(|i| first as usize + i * PERSON_EACH).find(|p| mem::u32(*p) == Some(LUCIA_PERSON))?;
+    let (outfits, n) = (mem::u64(her + 0x10)?, u16_at(her + 0x18)?);
+    let entry = (0..n.min(128)).map(|i| outfits as usize + i * 16).find(|e| mem::u32(*e) == Some(outfit))?;
+    let handle = mem::u32(entry + 4)?;
+    let index = handle & 0xffff;
+    if index >= mem::u32(lists + 4)? {
+        return None;
+    }
+    let list = lists + 8 + index as usize * 0x80;
+    if u16_at(list + 0x78)? != (handle >> 16) as usize {
+        return None;
+    }
+    let (n, pieces) = (mem::u32(list + 0x4c)?, mem::u64(list + 0x50)?);
+    (0..n.min(128) as usize).map(|j| mem::u32(pieces as usize + j * 8)).collect()
+}
+
 fn kept_in(people: usize, lists: usize) -> Vec<(usize, u32)> {
     let mut out = Vec::new();
     let (Some(first), Some(n)) = (mem::u64(people), u16_at(people + 8)) else { return out };
@@ -446,12 +497,25 @@ mod tests {
         put(&mut head, 8, &2u16.to_le_bytes());
         let found = kept_in(head.as_ptr() as usize, lists.as_ptr() as usize);
         assert_eq!(found, [(person.as_ptr() as usize + 58 * 4, 0xdeea_2f5c)]);
+        // Her person alone: all of its pieces, without the colours.
+        let hers = outfit_in(head.as_ptr() as usize, lists.as_ptr() as usize, PERSON).unwrap();
+        assert_eq!((hers.len(), hers[0], hers[29]), (30, 0x1000, 0xdeea_2f5c));
         // Nobody there.
         put(&mut head, 8, &0u16.to_le_bytes());
         assert!(kept_in(head.as_ptr() as usize, lists.as_ptr() as usize).is_empty());
+        assert!(outfit_in(head.as_ptr() as usize, lists.as_ptr() as usize, PERSON).is_none());
     }
 
     /// The inventories laid out as read in the running game on 2026-12-19.
+    /// 1.3.5: before the mission, after it, in a later stage, and with nothing read.
+    #[test]
+    fn the_monitor_by_the_story() {
+        assert_eq!(worn_now(Some(true), Some(true)), Some(true));
+        assert_eq!(worn_now(Some(true), Some(false)), None);
+        assert_eq!(worn_now(Some(false), Some(true)), Some(false));
+        assert_eq!((worn_now(Some(true), None), worn_now(None, Some(true))), (None, None));
+    }
+
     #[test]
     fn what_she_owns() {
         let at = |v: &[u8]| v.as_ptr() as u64;
