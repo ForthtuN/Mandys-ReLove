@@ -67,11 +67,13 @@ const LUCIA_PHOTO: u64 = 0x36ee_9397_ef89_c669;
 const MANDY_PHOTO: u64 = 0x7027_4b59_cd28_5231;
 const VICKI: u64 = 0x7d68_b243_a5c4_fe94;
 const VICKI_PHOTO: u64 = 0x9fa9_6a34_6534_3c0d;
+/// Lucia's photo among the racers; Mandy's photo is shown instead.
+const LUCIA_RACER: u64 = 0xa27b_0ebc_09c9_2015;
 /// `sm_avatar_vicki`, in the phone's social network.
 const VICKI_AVATAR: u64 = 0x656e_a71a_b8a6_8372;
 
-/// What is shown for what with each partner. Mandy's one photo stands for both of Lucia's.
-const WITH_MANDY: [(u64, u64); 3] = [(LUCIA, MANDY_PHOTO), (LUCIA_PHOTO, MANDY_PHOTO), (MANDY_PHOTO, LUCIA)];
+/// What is shown for what with each partner. Mandy's one photo stands for all of Lucia's.
+const WITH_MANDY: [(u64, u64); 4] = [(LUCIA, MANDY_PHOTO), (LUCIA_PHOTO, MANDY_PHOTO), (MANDY_PHOTO, LUCIA), (LUCIA_RACER, MANDY_PHOTO)];
 const WITH_VICKI: [(u64, u64); 5] = [(LUCIA, VICKI), (VICKI, LUCIA), (LUCIA_PHOTO, VICKI_PHOTO), (VICKI_PHOTO, LUCIA_PHOTO), (VICKI_AVATAR, LUCIA_PHOTO)];
 
 /// No picture has this key.
@@ -222,8 +224,8 @@ fn texts(keys: Keys) -> Vec<u32> {
 }
 
 /// What the hairstyle that stands for her own hair is called.
-fn hairstyles_name(hers: &str) -> String {
-    format!("{hers} Default")
+fn hairstyles_name(hers: &str, which: &str) -> String {
+    format!("{hers} {which}")
 }
 
 /// The short names to look for in a text: Lucia's, in the language of her name, and the partner's.
@@ -348,13 +350,14 @@ impl Names {
         let Some(now) = mem::u64(entry + 8).map(|w| w as usize) else { return };
         let ours = self.put.get(&label).filter(|p| p.ours == now);
         if let Some(p) = ours {
-            if p.keys == self.keys && (label != mirror::LABEL || self.hair) {
+            if p.keys == self.keys && (mirror::named(label).is_none() || self.hair) {
                 self.changed += 1;
                 return;
             }
         }
         let theirs = ours.map_or(now, |p| p.theirs);
-        let new = if label == mirror::LABEL && !self.hair || label != mirror::LABEL && self.names.iter().all(Option::is_none) {
+        let ours = mirror::named(label);
+        let new = if ours.is_some() && !self.hair || ours.is_none() && self.names.iter().all(Option::is_none) {
             None
         } else {
             words_at(theirs).and_then(|words| match self.made.get(&(label, self.keys)) {
@@ -371,9 +374,9 @@ impl Names {
                         let short: [&[&str]; 2] = if lead == 0 { shorts(self.keys[0], label, own) } else { [&[], &[]] };
                         now = renamed(now.as_deref().unwrap_or(&words), own, other, short).or(now);
                     }
-                    // The hairstyle that stands for her own hair is called by her name, and "Default".
-                    if label == mirror::LABEL {
-                        now = self.hers.as_deref().map(hairstyles_name);
+                    // The hairstyles that stand for Mandy's own are called by her name, "Default" or "1" to "4".
+                    if let Some(which) = ours {
+                        now = self.hers.as_deref().map(|hers| hairstyles_name(hers, which));
                     }
                     let made = std::ffi::CString::new(now?).ok()?.into_raw() as usize;
                     self.made.insert((label, self.keys), (words, made));
@@ -407,7 +410,7 @@ impl Names {
             self.at = 0;
             self.all = texts(keys);
             if hair {
-                self.all.push(mirror::LABEL);
+                self.all.extend(mirror::labels());
                 self.all.sort_unstable();
             }
             // Those of the ones before have their own words back.
@@ -585,12 +588,13 @@ fn on_screen(table: usize, picture: u64) -> bool {
 
 /// The pictures of Lucia and of everyone who can take her place.
 fn everyones() -> impl Iterator<Item = u64> {
-    [LUCIA, LUCIA_PHOTO, MANDY_PHOTO, VICKI, VICKI_PHOTO, VICKI_AVATAR, men::JASONS_PICTURE].into_iter().chain(people::ALL.iter().flat_map(|p| [p.picture, p.other_picture])).chain(men::ALL.iter().map(|m| m.picture)).filter(|p| *p != 0)
+    [LUCIA, LUCIA_PHOTO, LUCIA_RACER, MANDY_PHOTO, VICKI, VICKI_PHOTO, VICKI_AVATAR, men::JASONS_PICTURE].into_iter().chain(people::ALL.iter().flat_map(|p| [p.picture, p.other_picture])).chain(men::ALL.iter().map(|m| m.picture)).filter(|p| *p != 0)
 }
 
 fn whose(picture: u64) -> &'static str {
     match picture {
         LUCIA | LUCIA_PHOTO => "Lucia",
+        LUCIA_RACER => "Lucia, as a racer",
         men::JASONS_PICTURE => "Jason",
         MANDY_PHOTO => "Mandy",
         VICKI | VICKI_PHOTO | VICKI_AVATAR => "Vicki",
@@ -898,7 +902,9 @@ mod tests {
 
     #[test]
     fn her_own_hairstyle() {
-        assert_eq!(hairstyles_name("Mandy"), "Mandy Default");
+        assert_eq!(hairstyles_name("Mandy", mirror::named(mirror::LABEL).unwrap()), "Mandy Default");
+        let names: Vec<String> = mirror::labels().map(|l| hairstyles_name("Mandy", mirror::named(l).unwrap())).collect();
+        assert_eq!(names, ["Mandy Default", "Mandy Default"]);
     }
 
     /// Our code, with a routine of its own after it that answers the key it is handed.
@@ -916,7 +922,7 @@ mod tests {
             pictures(key);
             assert!(shown_with(key).len() <= MOST);
             let theirs = people::ALL.iter().flat_map(|p| [p.picture, p.other_picture]).chain(men::ALL.iter().map(|m| m.picture)).chain([men::JASONS_PICTURE]);
-            for asked in [LUCIA, LUCIA_PHOTO, MANDY_PHOTO, VICKI, VICKI_PHOTO, VICKI_AVATAR, 77, 0].into_iter().chain(theirs) {
+            for asked in [LUCIA, LUCIA_PHOTO, LUCIA_RACER, MANDY_PHOTO, VICKI, VICKI_PHOTO, VICKI_AVATAR, 77, 0].into_iter().chain(theirs) {
                 let given = shown_with(key).iter().find(|p| p.0 == asked).map_or(asked, |p| p.1);
                 assert_eq!(unsafe { find(asked) }, given, "{asked:x} with {key:x?}");
                 // What is loaded is what is drawn.
@@ -930,7 +936,12 @@ mod tests {
         }
         pictures([roster::MANDY, 0]);
         assert_eq!((unsafe { find(LUCIA) }, unsafe { find(MANDY_PHOTO) }, unsafe { find(VICKI) }), (MANDY_PHOTO, LUCIA, VICKI));
-        pictures([0, 0]);
+        // The racer's photo changes with Mandy alone.
+        assert_eq!(unsafe { find(LUCIA_RACER) }, MANDY_PHOTO);
+        for keys in [[roster::VICKI, 0], [people::ALL[0].key, 0], [0, men::ALL[0].key], [0, 0]] {
+            pictures(keys);
+            assert_eq!(unsafe { find(LUCIA_RACER) }, LUCIA_RACER, "{keys:x?}");
+        }
     }
 
     /// The game's table of pictures, with one group full and the key in the next.
@@ -949,7 +960,8 @@ mod tests {
         assert!(on_screen(at, LUCIA) && !on_screen(at, VICKI) && !on_screen(at, LUCIA ^ 1 << 40));
         assert!(!on_screen([0u64, 0].as_ptr() as usize, LUCIA));
         assert_eq!((whose(LUCIA), whose(VICKI_PHOTO), whose(people::ALL[0].picture), whose(77)), ("Lucia", "Vicki", "Valentina", "another"));
-        assert_eq!(everyones().count(), 6 + 8 + 2 + 1 + 4);
+        assert_eq!(everyones().count(), 7 + 8 + 2 + 1 + 4);
+        assert_eq!(whose(LUCIA_RACER), "Lucia, as a racer");
         assert_eq!((whose(men::JASONS_PICTURE), whose(men::ALL[1].picture)), ("Jason", "Raul"));
     }
 

@@ -11,9 +11,9 @@
 //! 1.0.2.1). Four short routines are handed a record or a key by their caller, and take both.
 
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering::Relaxed};
 
-use crate::hook::{self, Patch};
+use crate::hook::{self, Patch, Regs};
 use crate::{mem, settings};
 
 #[cfg(test)]
@@ -158,9 +158,62 @@ pub fn give_back(base: usize, lead: usize) -> Result<usize, String> {
     lend(base, lead, settings::LEAD_KEYS[lead])
 }
 
+/// The third way the game asks (version 1.4.1, issue #15). Each time the player's ped changes, the
+/// routine at `+0x10d5b60` looks for the key of its model in the game's own table of characters. Not
+/// found there, every goal of the game is blocked for as long as she is on: none was
+/// reported any more. The table is data and the key is read from the record, so no place above
+/// covers it. At this call `r8` holds the search: the address of the key looked for (a copy in the
+/// caller's own frame) and the routine that compares it.
+const GOALS_ASK: (usize, usize) = (0x10d_5bef, 0x54f_4ff0);
+const GOALS_COMPARE: usize = 0x333_6130;
+
+static BASE: AtomicUsize = AtomicUsize::new(0);
+
+/// The key looked for becomes the lead's when it is that of the character's model the lead is
+/// built from. Only the copy in the caller's frame is written. `true`: it was.
+fn ask_for_the_lead(search: usize, compare: usize, lead_of: impl Fn(u64) -> Option<u64>) -> bool {
+    if mem::u64(search + 8) != Some(compare as u64) {
+        return false;
+    }
+    let Some(at) = mem::u64(search).map(|a| a as usize).filter(|a| *a > 0x1_0000) else { return false };
+    let Some(lead) = mem::u64(at).and_then(lead_of) else { return false };
+    mem::write_u64(at, lead)
+}
+
+unsafe extern "C" fn goals_asked(regs: *mut Regs) {
+    let search = unsafe { (*regs).r8 } as usize;
+    if ask_for_the_lead(search, BASE.load(Relaxed) + GOALS_COMPARE, crate::wears::lead_built_as) {
+        crate::wears::say(format_args!("goals: the player's model was looked for as the lead's own"));
+    }
+}
+
+/// Apart from the mod's other hooks: when this cannot be placed, the rest works as before.
+pub fn install(base: usize) {
+    BASE.store(base, Relaxed);
+    let placed = hook::redirect_call(base + GOALS_ASK.0, base + GOALS_ASK.1, goals_asked, false, "goals of the player's character").and_then(|p| hook::write_live(&[p]));
+    match placed {
+        Ok(()) => crate::wears::say(format_args!("goals: hook placed")),
+        Err(e) => crate::wears::say(format_args!("goals: NOT placed: {e}")),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_goals_are_asked_for_the_lead() {
+        let lead_of = |key: u64| (key == MANDY).then_some(LUCIA);
+        for (key, compare, expected) in [(MANDY, 7, LUCIA), (MANDY, 8, MANDY), (LUCIA, 7, LUCIA), (CAL, 7, CAL), (0, 7, 0)] {
+            let looked_for = [key, 0];
+            let search = [std::hint::black_box(&looked_for).as_ptr() as u64, compare];
+            let done = ask_for_the_lead(std::hint::black_box(&search).as_ptr() as usize, 7, lead_of);
+            assert_eq!(done, expected != key);
+            // SAFETY: a local of this test, read again after the write.
+            assert_eq!(unsafe { std::ptr::read_volatile(looked_for.as_ptr()) }, expected);
+        }
+        assert!(!ask_for_the_lead([0u64, 7].as_ptr() as usize, 7, lead_of));
+    }
 
     const MANDY: u64 = 0x1234_5678_9abc_def0;
     const CAL: u64 = 0x0fed_cba9_8765_4321;
@@ -238,6 +291,13 @@ mod tests {
             let o = offset(entry);
             assert_eq!(&exe[o..o + whole.len()], whole, "{entry:#x}");
         }
+        let o = offset(GOALS_ASK.0);
+        assert!(hook::is_call_to(&exe[o..o + 5], GOALS_ASK.0, GOALS_ASK.1));
+        // mov rdi, [rax + 0x60]: the key of the ped's model, and the routine that compares it.
+        let o = offset(0x10d_5ba4);
+        assert_eq!(exe[o..o + 4], [0x48, 0x8b, 0x78, 0x60]);
+        let o = offset(GOALS_COMPARE);
+        assert_eq!(exe[o..o + 12], [0x56, 0x48, 0x83, 0xec, 0x20, 0x48, 0x8b, 0x01, 0x48, 0x3b, 0x42, 0x18]);
         // The lookup of a piece's slot (`slots`).
         let o = offset(crate::slots::ITEM_DEF) + 3;
         assert_eq!(exe[o..o + 10], crate::slots::ITEM_DEF_TAIL);

@@ -2,7 +2,8 @@
 
 A story-friendly GTA VI mod: Mandy takes Lucia's place, dressed for each scene.
 
-- Mandy's own face, body and facial animation.
+- Mandy's own face, body and facial animation, and her own way to stand, walk and run.
+- The game's exercise shows on her body.
 - She talks to people, fights and dodges as Lucia does. The voice is still Lucia's: the mod does not change any audio.
 - Hairstyles, hair colours and make-up from the salon, the mirror and the story show on Mandy.
 - Mandy and Lucia change places: in the story, in their names, in the phone and on the map.
@@ -21,6 +22,24 @@ It is based on [Mandy Love](https://github.com/Cosatal/Mandy-love) by Cosatal.
 - It is provided as it is, without warranty. Back up your saves and use it at your own risk.
 
 If you own any of the material and have a concern, please open an issue.
+
+## New in 1.4.1
+
+- Fixed: a compatibility problem with other mods while Lucia is Mandy. Thanks to frankjsl1998 for the report.
+- Fixed: dirt from a story scene could stay on Mandy after a shower or a change of clothes, even with the 1.4.0 repair. The save was cleaned, but not what she was wearing. Load your save once, then take a shower. Thanks to iRiddler for the report.
+
+## New in 1.4.0
+
+- Added: Mandy's own animations: standing, walking, running, stairs, heels, moods, wading and sneaking. The switch is Mandy's Animations, on the page Mandy's RL of VISE's menu. Each part, and one of 14 walks, can be set in `protagonist-swap.ini`. Her gestures are still Lucia's.
+- Added: the game's exercise shows on Mandy's body as Lucia trains: abs, muscle and a firmer shape. Without training her body does not change. The switch is Training Shows, or `fitness = off` in the settings.
+- Added: four more of Mandy's hairstyles in the salon and the mirror, with the game's names: "Curly Bun & Framing", "Straight Side Ponytail", "Wavy High Ponytail" and "Messy Ponytail & Bangs". They are free while Lucia is Mandy, count as long hair and can be chosen whatever hairstyle she wears.
+- Added: Mandy's own make-up, "Mandy Default", in the salon and the mirror. The game's "No Makeup" has the same name while Lucia is Mandy.
+- Fixed: Mandy's lipstick was missing with Lucia's clothes on. It gives way to make-up that has its own.
+- Fixed: in some saves, a hairstyle could not be bought if the menu already marked it as applied. Thanks to nickolasdeluca for the fix.
+- Fixed: clothes chosen at the wardrobe could go back to the ones before.
+- Fixed: Mandy's skin could show through the waistband of trousers and shorts when she crouched or knelt.
+- Fixed: dirt could stay on Mandy after a shower. Saves that already had the problem are repaired when they are loaded.
+- Fixed: races and golf showed Lucia's picture. They use Mandy's photo from the phone.
 
 ## New in 1.3.5
 
@@ -69,13 +88,16 @@ If you own any of the material and have a concern, please open an issue.
 
 ## Tested with
 
-Only one computer: the Xbox version 1.0.2.1, vodka 0.7.3 and VISE 0.4.0, with an NVIDIA card. On any other game version the mod finds that the code differs and stays off.
+Only one computer: the Xbox version 1.0.2.1, vodka 0.9.0 and VISE 0.4.0, with an NVIDIA card. On any other game version the mod finds that the code differs and stays off.
 
 ## Known limits
 
 - A few small icons of the map can still show Lucia's L, such as the one on her car. The game has no small M for them.
 - Spoken lines and their subtitles still say Lucia. Photos the game already has, such as those sent in messages, still show her.
 - The small face on the mission card still shows Lucia. The game has no picture of Mandy in that style.
+- In races and golf Mandy's picture is round, unlike the others.
+- Her skin can still show at some point with a few very tight, low shorts.
+- Weight gained in the game has not been tested on her.
 - If something goes wrong with Mandy's model, `lucia_body = own` goes back to Lucia's model in Mandy's look, from the next load.
 
 ## Install
@@ -114,4 +136,4 @@ GPL-3.0-or-later, see `LICENSE`. You may use, change and share it, with the sour
 - Darner (TrustNo1 and contributors): the hooks in `src/hook.rs`.
 - Menyoo DX12 (joeplenty): the character keys.
 
-Thanks for the reports and feedback: Ashcrow0, StechnerX, LouislordtoA9, sandersonie-bit, SireRoxas and llamamanguysays.
+Thanks for the reports, help and suggestions: Ashcrow0, StechnerX, LouislordtoA9, sandersonie-bit, SireRoxas, llamamanguysays, NavishCL, StaticalstarYT, hammadhtareen-arch, EndoStaticYT, minus10intelligence, tmntanno, Guanzhw, nickolasdeluca, mcmax92, manderson1356, Wesker, meisterinno, ghoeress, momen, gqsak, DrDrinks, Zansteria, frankjsl1998 and iRiddler.

@@ -10,6 +10,8 @@
 //! So a press is told here by when the file was written. What the two do is in `wears::Lead::reset`.
 //!
 //! 1.3.5: two switches on the same page, for the settings `names` and `map_letter` (`Switch`).
+//!
+//! 1.4.0: two more, for Mandy's own animations (`anim`) and the game's exercise on her (`fitness`).
 
 use std::time::SystemTime;
 
@@ -27,6 +29,8 @@ pub struct Asked {
 pub enum Switch {
     Names,
     MapLetter,
+    AnimOwn,
+    Fitness,
 }
 
 impl Asked {
@@ -101,6 +105,8 @@ fn parse(text: &str) -> Option<Asked> {
     let switch = match item {
         Some("names") => Some(Switch::Names),
         Some("map_letter") => Some(Switch::MapLetter),
+        Some("anim_own") => Some(Switch::AnimOwn),
+        Some("fitness") => Some(Switch::Fitness),
         _ => None,
     };
     Some(Asked { hair: item == Some("reset_hair"), outfit: item == Some("reset_outfit"), switch: switch.zip(on) })
@@ -111,8 +117,8 @@ mod tests {
     use super::*;
     use std::time::Duration;
 
-    const HAIR: Asked = Asked { hair: true, outfit: false, switch: None };
-    const OUTFIT: Asked = Asked { hair: false, outfit: true, switch: None };
+    const HAIR: Asked = Asked { hair: true, ..NONE };
+    const OUTFIT: Asked = Asked { outfit: true, ..NONE };
     const NONE: Asked = Asked { hair: false, outfit: false, switch: None };
 
     fn at(s: u64, asked: Asked) -> Read {
@@ -143,6 +149,25 @@ mod tests {
         // The page has both, by the same names.
         let script = include_str!("../menu/mandys-relove-reset.luau");
         assert!(script.contains("\"names\"") && script.contains("\"map_letter\""));
+    }
+
+    /// 1.4.0: the page has six items, one switch for all the animations among them. A press of one it had
+    /// in an earlier build asks for nothing.
+    #[test]
+    fn the_page_has_six_items() {
+        let file = "{\n  \"seq\": 9,\n  \"menu_id\": \"mandys_relove\",\n  \"item_id\": \"ID\",\n  \"type\": \"toggle\",\n  \"value\": true\n}\n";
+        for (id, which) in [("anim_own", Switch::AnimOwn), ("fitness", Switch::Fitness)] {
+            assert_eq!(parse(&file.replace("ID", id)), Some(Asked { switch: Some((which, true)), ..NONE }), "{id}");
+            assert_eq!(parse(&file.replace("ID", id).replace("true", "false")), Some(Asked { switch: Some((which, false)), ..NONE }));
+        }
+        for id in ["anim_walk", "anim_extra", "anim_gestures", "walk_next", "walk_auto"] {
+            assert_eq!(parse(&file.replace("ID", id)), Some(NONE), "{id}");
+        }
+        let script = include_str!("../menu/mandys-relove-reset.luau");
+        let items = ["reset_hair", "reset_outfit", "names", "map_letter", "fitness", "anim_own"];
+        let places: Vec<usize> = items.iter().map(|id| script.find(&format!("\"{id}\",\n")).unwrap_or_else(|| script.find(&format!("\"{id}\",\r\n")).unwrap())).collect();
+        assert!(places.is_sorted());
+        assert_eq!(script.matches("page:add_").count(), items.len());
     }
 
     /// What an earlier run of the game left is not done again, and the first press after it is done,

@@ -21,9 +21,10 @@ pub enum Part {
 
 /// What Lucia has by herself: her everyday ponytail, her own look's hair, the colour her hair has
 /// later in the story, her brows with their colour, and her lashes (the salon puts those three
-/// back with every make-up). The character keeps her own in their place. The last three are no hair of
-/// Lucia's: they stand for the character's own in the salon's and the mirror's lists (`mirror::OURS`).
-const LUCIA_OWN: [u32; 9] = [0xc370_5dc9, 0xffcb_d49f, 0xb969_1420, 0x2e50_b2e8, 0x776b_20b8, 0x5305_781b, crate::mirror::OURS, crate::mirror::TRIED[0], crate::mirror::TRIED[1]];
+/// back with every make-up). The character keeps her own in their place. The last four are nothing of
+/// The last four stand for the character's own in the salon's and the mirror's lists
+/// (`mirror::OURS`, `mirror::MAKEUP`).
+const LUCIA_OWN: [u32; 10] = [0xc370_5dc9, 0xffcb_d49f, 0xb969_1420, 0x2e50_b2e8, 0x776b_20b8, 0x5305_781b, crate::mirror::OURS, crate::mirror::TRIED[0], crate::mirror::TRIED[1], crate::mirror::MAKEUP];
 /// Her first colour. The salon sells it too ("Intense Dark Brown"): kept when it was put on the
 /// character there, not when it comes with an outfit of Lucia's own.
 const LUCIA_COLOR: u32 = 0xafa8_b4c2;
@@ -74,6 +75,17 @@ pub fn chosen(pieces: &[(u32, u32)], worn: &[(u32, u32)], whole: bool) -> Pieces
 /// Whether a piece of the character's own gives way to one of `chosen`.
 pub fn gives_way(own: u32, chosen: &[(u32, u32)]) -> bool {
     part(own).is_some_and(|of| of != Part::Makeup && chosen.iter().any(|c| part(c.0) == Some(of)))
+}
+
+/// Make-ups that paint no lips.
+#[rustfmt::skip]
+const NO_LIPS: [u32; 10] = [
+    0x1b7e_bd54, 0x7e04_4f18, 0x860e_5f28, 0x8c52_ebb5, 0x945c_fbc5, 0x9f36_917c, 0xbdaa_02c6, 0xd0e5_74d9, 0xdd9c_f41b, 0xf544_3d92,
+];
+
+/// Whether Mandy's lipstick gives way to the chosen make-up: only to one that paints the lips.
+pub fn lips_give_way(own: u32, chosen: &[(u32, u32)]) -> bool {
+    part(own) == Some(Part::Lipstick) && chosen.iter().any(|c| part(c.0) == Some(Part::Makeup) && !NO_LIPS.contains(&c.0))
 }
 
 #[rustfmt::skip]
@@ -280,6 +292,20 @@ mod tests {
         for t in [&HAIR[..], &HAIR_COLOR, &BROWS, &BROWS_COLOR, &LASHES, &LIPSTICK, &BLUSH, &EYESHADOW, &MAKEUP] {
             assert!(t.windows(2).all(|w| w[0] < w[1]));
         }
+    }
+
+    /// Her lipstick gives way only to a make-up with lips.
+    #[test]
+    fn her_lipstick_and_the_make_ups() {
+        for makeup in [0xf40e_f51f, 0x9429_1e7c, 0xa91a_1d63, 0xcd31_8bac, 0x51e2_a7c5] {
+            let gone: Vec<u32> = mandy().iter().map(|m| m.0).filter(|m| lips_give_way(*m, &of(&[makeup]))).collect();
+            assert_eq!(gone, [0xb88e_9961], "{makeup:08x}");
+        }
+        assert!(NO_LIPS.iter().all(|m| part(*m) == Some(Part::Makeup) && !lips_give_way(0xb88e_9961, &of(&[*m]))));
+        // Nothing of a make-up chosen: hers stays.
+        assert!(!lips_give_way(0xb88e_9961, &of(&[0xa6be_b8f3, 0xafa8_b4c2, 0x025f_155a])) && !lips_give_way(0xb88e_9961, &[]));
+        // A story outfit's own lipstick takes its place.
+        assert!(gives_way(0xb88e_9961, &chosen(&of(&[0x9880_cfa1, 0xf113_08d5]), &mandy(), false)));
     }
 
     /// 2026-12-15 05:31:34: the salon's "Wavy Ponytail" on Mandy.

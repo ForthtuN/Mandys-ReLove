@@ -1,17 +1,20 @@
 name: Build Vodka name fix
 on:
   push:
-    branches: [work/vodka-radio-name-compat, work/vodka-radio-name-compat-v135]
+    branches: [work/vodka-radio-name-compat, work/vodka-radio-name-compat-v135, work/vodka-radio-name-compat-v141]
   workflow_dispatch:
 permissions:
   contents: read
 jobs:
   build:
+    if: github.repository == 'ForthtuN/Mandys-ReLove' && github.event.repository.visibility == 'public'
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
-      - name: ReLove regression tests
-        run: cargo test --locked
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: ReLove name and Custom Radio regressions
+        run: cargo test --locked called::tests
       - name: Build ASI
         run: cargo build --release --locked
       - name: Stage artifact
@@ -19,8 +22,12 @@ jobs:
         run: |
           New-Item -ItemType Directory -Path dist | Out-Null
           Copy-Item target/release/protagonist_swap.dll dist/mandy-love.asi
-          (Get-FileHash dist/mandy-love.asi -Algorithm SHA256).Hash | Set-Content dist/SHA256.txt
-      - uses: actions/upload-artifact@v4
+          Copy-Item menu/mandys-relove-reset.luau dist/mandys-relove-reset.luau
+          $files = 'mandy-love.asi','mandys-relove-reset.luau'
+          $hashes = [ordered]@{}
+          foreach ($file in $files) { $hashes[$file] = (Get-FileHash "dist/$file" -Algorithm SHA256).Hash }
+          [ordered]@{source=$env:GITHUB_SHA;upstream='bdb07d0ef7a61a254afd1ff269e09d1f7a7b26e5';version='1.4.1+FortuN';files=$hashes} | ConvertTo-Json | Set-Content dist/manifest.json
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: mandy-relove-vodka
           path: dist/

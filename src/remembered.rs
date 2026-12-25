@@ -9,6 +9,7 @@
 //! passed over, and the salon went by it. While the player has not left the salon yet, what was picked in
 //! this visit is in a list of four as well (test j: reset 24 s after the pick, and the salon went by
 //! that). A reset puts Mandy's own (`mirror::OURS`) in place of Lucia's hairstyles in all of them.
+//! A reset does the same for those that stand for Mandy's other hairstyles (`mirror::STANDS`).
 //!
 //! They are found by their shape, in the scripts' own memory only: an array of the scripts' starts with
 //! its kind, how many it has (twice), and how long each is; what it holds comes 0x28 bytes on.
@@ -76,6 +77,11 @@ const LOOKERS: [(usize, [u8; 8]); 3] = [
     (0x541_6470, [0x48, 0x83, 0x3a, 0x00, 0x74, 0x18, 0x48, 0x83]),
 ];
 
+/// Whether the reads of the leads' outfits are as expected (`states`).
+pub(crate) fn readers_ok(base: usize) -> bool {
+    as_read(base, &READERS)
+}
+
 /// Whether the game's routines start as they did when read.
 fn as_read(base: usize, of: &[(usize, [u8; 8])]) -> bool {
     of.iter().all(|(at, start)| {
@@ -104,7 +110,7 @@ fn u64_of(b: &[u8], at: usize) -> u64 {
 }
 
 /// Lucia's hairstyle in the leads' inventories: where its item is written, and which it is.
-fn owned(base: usize) -> Vec<(usize, u32)> {
+pub(crate) fn owned(base: usize) -> Vec<(usize, u32)> {
     match mem::u64(base + INVENTORIES) {
         Some(all) if as_read(base, &LOOKERS) => owned_in(all as usize),
         _ => Vec::new(),
@@ -278,14 +284,40 @@ pub fn tell(base: usize) {
         let [outfits, inventory] = now.map(|n| match n {
             1 => "none we know".to_string(),
             OURS => format!("{n:08x} (Mandy's own)"),
+            _ if crate::mirror::is_ours(n) => format!("{n:08x} (Mandy's own, another)"),
             _ => format!("{n:08x}"),
         });
         say(format_args!("hairstyle: in this menu the game keeps {outfits} for Lucia, and {inventory} in the inventory"));
     }
 }
 
+/// The salon or the mirror opens with none of Lucia's hairstyles in the outfits the game keeps for her, while
+/// the inventory still has one of them: the menus mark it as applied and picking it buys nothing. The inventory
+/// gets Mandy's own (`own`), as at a Reset Hair. A hairstyle bought is in her outfits as well, and is left as it
+/// is. By nickolasdeluca (pull request #11).
+pub fn own_when_unworn(base: usize) {
+    if !as_read(base, &READERS) || person(base).is_none() {
+        return;
+    }
+    let owned = owned(base);
+    if !marked_unworn(&kept(base), &owned) {
+        return;
+    }
+    say(format_args!(
+        "hairstyle: Mandy wears her own hair and the inventory had {:08x?}, marked as applied in the menu: Mandy's own in its place",
+        owned.iter().map(|o| o.1).collect::<Vec<_>>()
+    ));
+    own(base);
+}
+
+/// Whether the inventory marks one of Lucia's hairstyles that none of her outfits has. Not one that stands for
+/// Mandy's own (`mirror::STANDS`): with those her outfits have Mandy's hair, which `kept` does not know.
+fn marked_unworn(kept: &[(usize, u32)], owned: &[(usize, u32)]) -> bool {
+    kept.is_empty() && owned.iter().any(|o| !crate::mirror::is_ours(o.1))
+}
+
 fn hers(item: u32) -> bool {
-    HERS.contains(&item) || TRIED.contains(&item)
+    HERS.contains(&item) || TRIED.contains(&item) || crate::mirror::STANDS.iter().any(|s| s.0 == item)
 }
 
 /// Where in `words` Lucia's hairstyle is remembered, and by what. `kind`: what an array starts with.
@@ -411,6 +443,19 @@ pub fn forget(base: usize) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A save whose outfits have Mandy's own hair, and the same after a purchase.
+    #[test]
+    fn the_menu_marks_what_she_wears() {
+        assert!(marked_unworn(&[], &[(0x10, 0xa6be_b8f3)]));
+        assert!(!marked_unworn(&[(0x20, 0x4c94_0760)], &[(0x10, 0x4c94_0760)]));
+        assert!(!marked_unworn(&[], &[(0x10, OURS)]));
+        assert!(!marked_unworn(&[], &[]));
+        // One that stands for Mandy's own chosen: worn, though none of Lucia's is in her outfits.
+        for s in crate::mirror::STANDS {
+            assert!(!marked_unworn(&[], &[(0x10, s.0)]));
+        }
+    }
 
     const KIND: u64 = 0x7fff_8795_4750;
 
@@ -575,5 +620,7 @@ mod tests {
     fn only_hers() {
         assert!(HERS.iter().all(|h| crate::style::part(*h) == Some(crate::style::Part::Hair)));
         assert!(!hers(OURS) && !hers(0xe2e1_e38b));
+        // A reset covers those that stand for her other hairstyles too.
+        assert!(crate::mirror::STANDS.iter().all(|s| hers(s.0) && !hers(s.1)));
     }
 }

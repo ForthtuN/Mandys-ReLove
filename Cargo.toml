@@ -1,6 +1,6 @@
 [package]
 name = "protagonist-swap"
-version = "0.8.0"
+version = "1.4.1"
 edition = "2021"
 description = "Protagonist Swap Mod: Lucia or Jason plays as a side character (standalone DLL)"
 license = "GPL-3.0-or-later"

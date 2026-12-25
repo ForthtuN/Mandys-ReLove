@@ -13,8 +13,11 @@
 #![allow(non_snake_case, static_mut_refs, clippy::missing_safety_doc)]
 
 
+mod anim;
 mod event;
 mod exports;
+mod fitness;
+mod hipwear;
 mod called;
 mod hook;
 mod known;
@@ -28,9 +31,13 @@ mod people;
 mod remembered;
 mod roster;
 mod settings;
+mod slotnames;
 mod slots;
+mod states;
 mod style;
 mod tile;
+mod waist;
+mod waistrigs;
 mod wears;
 mod zrox;
 
@@ -56,7 +63,7 @@ use windows_sys::Win32::Foundation::{GetLastError, ERROR_ALREADY_EXISTS};
 use windows_sys::Win32::System::Threading::{CreateMutexW, CreateThread, GetCurrentProcess, GetCurrentProcessId};
 
 
-const VERSION: &str = "alpha 2.0, Mandy's ReLove 1.3.5+FortuN radio name fix";
+const VERSION: &str = "alpha 2.0, Mandy's ReLove 1.4.1+FortuN radio name fix";
 
 /// The game this is for: game_scarlett_master.exe of the Xbox version 1.0.2.1, by its PE header.
 const GAME_MACHINE: u16 = 0x8664;
@@ -129,7 +136,10 @@ struct ViseHost {
 /// Every frame, on the game's script thread.
 unsafe extern "C" fn vise_tick(_user: *mut c_void, _seconds: f64) {
     wears::frame();
+    states::frame();
     called::frame(true);
+    // Reads Lucia's exercise stats; must run on the game's script thread.
+    fitness::frame();
 }
 
 #[no_mangle]
@@ -280,7 +290,12 @@ unsafe extern "system" fn worker(_: *mut c_void) -> u32 {
         steady = if wears::code_ready(game) { steady + 1 } else { 0 };
         if steady >= 12 {
             match wears::install(game) {
-                Ok(()) => {}
+                Ok(()) => {
+                    // Installed before a save is loaded; if their checks fail, the mod goes on without them.
+                    fitness::install(game);
+                    waist::install(game);
+                    anim::start(game)
+                }
                 Err(e) => log(&format!("the hooks were NOT placed, the mod stays off: {e}")),
             }
             break;
@@ -296,8 +311,12 @@ unsafe extern "system" fn worker(_: *mut c_void) -> u32 {
         if let Some(line) = settings::reload() {
             log(&line);
         }
+        states::poll();
         for _ in 0..10 {
             settings::resets();
+            anim::step();
+            waist::step();
+            fitness::step();
             std::thread::sleep(Duration::from_millis(100));
         }
     }

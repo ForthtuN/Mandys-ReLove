@@ -34,7 +34,7 @@ static ROSTERS: [OnceLock<Vec<Character>>; LEADS] = [OnceLock::new(), OnceLock::
 pub fn roster(lead: usize) -> &'static [Character] {
     ROSTERS[lead].get_or_init(|| {
         let mut list = vec![Character { id: ["lucia", "jason"][lead], name: ["Lucia (herself)", "Jason (himself)"][lead], key: 0 }];
-        // Mandy's ReLove: Mandy alone for Lucia, Jason himself. (The others are ReCast's.)
+        // Mandy's ReLove: Mandy alone for Lucia, Jason himself.
         let others = if lead == 0 { &crate::roster::ALL[..1] } else { &crate::roster::MEN[..0] };
         list.extend(others.iter().map(|c| Character { id: c.0, name: c.1, key: c.2 }));
         list
@@ -155,6 +155,62 @@ static ANKLE_MONITOR: AtomicBool = AtomicBool::new(true);
 pub fn ankle_monitor() -> bool {
     ANKLE_MONITOR.load(Relaxed)
 }
+
+/// On, the game's exercise shows on Mandy's body (`fitness`).
+static FITNESS: AtomicBool = AtomicBool::new(true);
+
+pub fn fitness() -> bool {
+    FITNESS.load(Relaxed)
+}
+
+/// Mandy's own animations (`anim`): the switch of the page and, in the file only, each part of it.
+static ANIM_OWN: AtomicBool = AtomicBool::new(true);
+static ANIM_WALK: AtomicBool = AtomicBool::new(true);
+static ANIM_MOODS: AtomicBool = AtomicBool::new(true);
+static ANIM_WATER: AtomicBool = AtomicBool::new(true);
+static ANIM_EXTRA: AtomicBool = AtomicBool::new(true);
+static ANIM_SPECIAL: AtomicBool = AtomicBool::new(true);
+/// Which of the 14 walks: 0 the one the game draws for her, else 1 to 14.
+static ANIM_WALK_STYLE: AtomicU8 = AtomicU8::new(0);
+
+pub fn anim_own() -> bool {
+    ANIM_OWN.load(Relaxed)
+}
+pub fn anim_walk() -> bool {
+    ANIM_WALK.load(Relaxed)
+}
+pub fn anim_moods() -> bool {
+    ANIM_MOODS.load(Relaxed)
+}
+pub fn anim_water() -> bool {
+    ANIM_WATER.load(Relaxed)
+}
+pub fn anim_extra() -> bool {
+    ANIM_EXTRA.load(Relaxed)
+}
+/// Always off and not a setting: an `anim_gestures` line in an older file is ignored.
+pub fn anim_gestures() -> bool {
+    false
+}
+pub fn anim_special() -> bool {
+    ANIM_SPECIAL.load(Relaxed)
+}
+pub fn anim_walk_style() -> usize {
+    ANIM_WALK_STYLE.load(Relaxed) as usize
+}
+
+fn style_text(style: usize) -> String {
+    if style == 0 { "auto".into() } else { format!("{style:02}") }
+}
+
+/// `auto`, or 1 to 14 (`03` as well).
+fn style_of(text: &str) -> Option<u8> {
+    match text {
+        "auto" | "0" => Some(0),
+        n => n.parse::<u8>().ok().filter(|n| (1..=14).contains(n)),
+    }
+}
+
 pub fn map_letter() -> bool {
     MAP_LETTER.load(Relaxed)
 }
@@ -232,6 +288,11 @@ const HEAD: &str = "\
 ; lucia_more: none. Trials only: one more word of Lucia's record for Mandy's (128), applied at the next load.
 ; menu_seq: kept by the mod; leave it as it is.
 ; ankle_monitor: on, Lucia's ankle monitor shows while the story has her in it (the first chapter); off, never. Applied at the next change of clothes or load; turned on again, it comes back with the next outfit the story gives her.
+; anim_own: on, Mandy moves with her own animations through a copy of Lucia's movement group, only for bodies with Mandy's model (not the story's Mandy shown as Lucia); off, she moves as Lucia. Each part, while anim_own is on:
+; anim_walk: walking, running and standing (Normal), heels and stairs. anim_walk_style: auto (the walk the game draws for her) or 01 to 14.
+; anim_moods: the moods casual, excited, brave and on_edge. anim_water: the nine of wading. anim_extra: stealth, cautious, injured and the end of a vault.
+; fitness: on, Mandy's body shows the game's exercise as Lucia's does (relief and muscle); off, as before.
+; anim_special: on, her walk (or her heels, or the indoor walk) in the 14 slots where Lucia has walks of her own: talking, relaxed, beside a partner, sexy, indoors. Needs anim_walk = on.
 ; lucia_was_swapped, jason_was_swapped: kept by the mod (yes once that lead has played as someone else: only then is their own look given back).
 ";
 
@@ -242,7 +303,7 @@ pub fn file() -> Option<PathBuf> {
 fn text_now() -> String {
     let head: String = HEAD.lines().map(|l| format!("{l}\r\n")).collect();
     format!(
-        "{head}mod = {}\r\nlucia = {}\r\nlucia_look = {}\r\nwardrobe = {}\r\nlucia_clothes = {}\r\nlucia_hair = {}\r\njason = {}\r\njason_look = {}\r\njason_wardrobe = {}\r\nswap_places = {}\r\nmap_letter = {}\r\nnames = {}\r\nankle_monitor = {}\r\nlucia_was_swapped = {}\r\njason_was_swapped = {}\r\nlucia_body = {}\r\njason_model = {}\r\nlucia_known = {}\r\nlucia_more = {}\r\nmenu_seq = {}\r\n",
+        "{head}mod = {}\r\nlucia = {}\r\nlucia_look = {}\r\nwardrobe = {}\r\nlucia_clothes = {}\r\nlucia_hair = {}\r\njason = {}\r\njason_look = {}\r\njason_wardrobe = {}\r\nswap_places = {}\r\nmap_letter = {}\r\nnames = {}\r\nankle_monitor = {}\r\nlucia_was_swapped = {}\r\njason_was_swapped = {}\r\nlucia_body = {}\r\njason_model = {}\r\nlucia_known = {}\r\nlucia_more = {}\r\nmenu_seq = {}\r\nanim_own = {}\r\nanim_walk = {}\r\nanim_walk_style = {}\r\nanim_moods = {}\r\nanim_water = {}\r\nanim_extra = {}\r\nanim_special = {}\r\nfitness = {}\r\n",
         if restore() { "off" } else { "on" },
         wanted(0).id,
         look(0),
@@ -263,12 +324,20 @@ fn text_now() -> String {
         if lucia_known() { "on" } else { "off" },
         more_text(),
         MENU_SEQ.load(Relaxed),
+        if anim_own() { "on" } else { "off" },
+        if anim_walk() { "on" } else { "off" },
+        style_text(anim_walk_style()),
+        if anim_moods() { "on" } else { "off" },
+        if anim_water() { "on" } else { "off" },
+        if anim_extra() { "on" } else { "off" },
+        if anim_special() { "on" } else { "off" },
+        if fitness() { "on" } else { "off" },
     )
 }
 
 fn summary() -> String {
     format!(
-        "settings: mod {}, Lucia as {} (from the next load: {}) look {}, wardrobe {:?}, Lucia's clothes {}, hair and make-up {}, known as Lucia {}, more words {}, Jason as {} (from the next load: {}) look {}, wardrobe {:?}, swap places {}, map letter {}, names {}, ankle monitor {}",
+        "settings: mod {}, Lucia as {} (from the next load: {}) look {}, wardrobe {:?}, Lucia's clothes {}, hair and make-up {}, known as Lucia {}, more words {}, Jason as {} (from the next load: {}) look {}, wardrobe {:?}, swap places {}, map letter {}, names {}, ankle monitor {}, own animations {} (walk {} style {}, moods {}, water {}, extra {}, special walks {}), her training shows {}",
         if restore() { "OFF" } else { "ON" },
         character(0).name,
         wanted(0).name,
@@ -285,7 +354,15 @@ fn summary() -> String {
         if swap_places() { "ON" } else { "OFF" },
         if map_letter() { "ON" } else { "OFF" },
         if names() { "ON" } else { "OFF" },
-        if ankle_monitor() { "ON" } else { "OFF" }
+        if ankle_monitor() { "ON" } else { "OFF" },
+        if anim_own() { "ON" } else { "OFF" },
+        if anim_walk() { "ON" } else { "OFF" },
+        style_text(anim_walk_style()),
+        if anim_moods() { "ON" } else { "OFF" },
+        if anim_water() { "ON" } else { "OFF" },
+        if anim_extra() { "ON" } else { "OFF" },
+        if anim_special() { "ON" } else { "OFF" },
+        if fitness() { "ON" } else { "OFF" }
     )
 }
 
@@ -325,6 +402,18 @@ pub fn reload() -> Option<String> {
             "menu_seq" => MENU_SEQ.store(v.parse().unwrap_or(0), Relaxed),
             "lucia_hair" => LUCIA_HAIR.store(!matches!(v.as_str(), "off" | "0"), Relaxed),
             "lucia_known" => LUCIA_KNOWN.store(!matches!(v.as_str(), "off" | "0"), Relaxed),
+            "anim_own" => ANIM_OWN.store(!matches!(v.as_str(), "off" | "0"), Relaxed),
+            "anim_walk" => ANIM_WALK.store(!matches!(v.as_str(), "off" | "0"), Relaxed),
+            "anim_moods" => ANIM_MOODS.store(!matches!(v.as_str(), "off" | "0"), Relaxed),
+            "anim_water" => ANIM_WATER.store(!matches!(v.as_str(), "off" | "0"), Relaxed),
+            "anim_extra" => ANIM_EXTRA.store(!matches!(v.as_str(), "off" | "0"), Relaxed),
+            "anim_special" => ANIM_SPECIAL.store(!matches!(v.as_str(), "off" | "0"), Relaxed),
+            "fitness" => FITNESS.store(!matches!(v.as_str(), "off" | "0"), Relaxed),
+            "anim_walk_style" => {
+                if let Some(n) = style_of(&v) {
+                    ANIM_WALK_STYLE.store(n, Relaxed);
+                }
+            }
             "lucia_more" => LUCIA_MORE.store(more_of(&v), Relaxed),
             "lucia_body" => BODY[0].store(v == "theirs", Relaxed),
             "jason_model" => BODY[1].store(v == "theirs", Relaxed),
@@ -386,7 +475,7 @@ pub fn reload() -> Option<String> {
     if !READ.swap(true, Relaxed) {
         session_starts();
         // 1.3.5: a file of an earlier version gets the settings that are new.
-        if lacks_new(&text) {
+        if lacks_new(&text) || lacks_anim(&text) {
             save();
         }
     }
@@ -406,6 +495,12 @@ fn lacks_new(text: &str) -> bool {
     ["map_letter", "names", "ankle_monitor"].iter().any(|k| !text.lines().any(|l| l.split(';').next().and_then(|l| l.split_once('=')).is_some_and(|(n, _)| n.trim().eq_ignore_ascii_case(k))))
 }
 
+/// Whether a settings file lacks any of the newer settings in `ANIM_KEYS`.
+fn lacks_anim(text: &str) -> bool {
+    ANIM_KEYS.iter().any(|k| !text.lines().any(|l| l.split(';').next().and_then(|l| l.split_once('=')).is_some_and(|(n, _)| n.trim().eq_ignore_ascii_case(k))))
+}
+const ANIM_KEYS: [&str; 8] = ["anim_own", "anim_walk", "anim_walk_style", "anim_moods", "anim_water", "anim_extra", "anim_special", "fitness"];
+
 /// Ten times a second, from the mod's own thread.
 pub fn resets() {
     // The resets pressed in VISE's menu since the last read: done only while the mod is on and
@@ -418,7 +513,7 @@ pub fn resets() {
     if let Some((which, on)) = asked.switch {
         turn(which, on);
     }
-    crate::tile::switches(names(), map_letter());
+    crate::tile::switches(names(), map_letter(), fitness());
     if asked.any() {
         let done = asked.able(!restore(), character(0).key == crate::roster::MANDY);
         let what = match (asked.hair, asked.outfit) {
@@ -439,16 +534,23 @@ pub fn resets() {
 /// 1.3.5: a switch turned on the page in VISE's menu: from the next frame, and kept in the file.
 /// Also while the mod is off: it is only a setting.
 fn turn(which: crate::orders::Switch, on: bool) {
+    let (setting, what) = match which {
+        crate::orders::Switch::Names => (&NAMES, "names"),
+        crate::orders::Switch::MapLetter => (&MAP_LETTER, "map_letter"),
+        crate::orders::Switch::AnimOwn => (&ANIM_OWN, "anim_own"),
+        crate::orders::Switch::Fitness => (&FITNESS, "fitness"),
+    };
+    change(what, if on { "ON" } else { "OFF" }, || setting.store(on, Relaxed));
+}
+
+/// A setting changed in VISE's menu: from the next frame, and kept in the file.
+fn change(what: &str, state: &str, set: impl FnOnce()) {
     // First what was written in the file since the last second, so that it is not lost.
     if let Some(line) = reload() {
         crate::log(&line);
     }
     let _held = FILE.lock().unwrap_or_else(|e| e.into_inner());
-    let (setting, what) = match which {
-        crate::orders::Switch::Names => (&NAMES, "names"),
-        crate::orders::Switch::MapLetter => (&MAP_LETTER, "map_letter"),
-    };
-    setting.store(on, Relaxed);
+    set();
     // Never over a file that cannot be read: what it says would be lost.
     let readable = file().is_some_and(|f| !f.exists() || std::fs::read_to_string(f).is_ok());
     // Another program may have it open for a moment.
@@ -458,7 +560,6 @@ fn turn(which: crate::orders::Switch, on: bool) {
         }
         save()
     });
-    let state = if on { "ON" } else { "OFF" };
     if saved {
         crate::log(&format!("menu: {what} turned {state} in VISE's menu"));
     } else {
@@ -489,5 +590,36 @@ mod tests {
         assert!(lacks_new("map_letter = off\r\n"));
         assert!(!lacks_new("map_letter = off\r\n Names = on ; as it was\r\nankle_monitor = on\r\n"));
         assert!(!lacks_new(&text_now()));
+    }
+
+    /// 1.4.0: a file without the animations' settings gets them; the walk is read and written back
+    /// the same.
+    #[test]
+    fn the_animations_settings() {
+        assert!(lacks_anim("mod = on\r\nmap_letter = off\r\nnames = on\r\nankle_monitor = on\r\n"));
+        assert!(lacks_anim("; anim_own: on\r\nanim_own = on\r\n"));
+        assert!(!lacks_anim(&text_now()));
+        for key in ANIM_KEYS {
+            assert!(HEAD.contains(&format!("; {key}")) || HEAD.contains(&format!(" {key}:")), "{key}");
+        }
+        assert_eq!(style_of("auto"), Some(0));
+        assert_eq!(style_of("03"), Some(3));
+        assert_eq!(style_of("14"), Some(14));
+        assert_eq!(style_of("15"), None);
+        assert_eq!(style_of("0x"), None);
+        for n in 0..=14 {
+            assert_eq!(style_of(&style_text(n)), Some(n as u8));
+        }
+        // The defaults: all on. No gestures (1.4.0).
+        assert!(anim_own() && anim_walk() && anim_moods() && anim_water() && anim_extra() && anim_special() && !anim_gestures() && anim_walk_style() == 0);
+        let text = text_now();
+        for line in ["anim_own = on", "anim_walk = on", "anim_walk_style = auto", "anim_moods = on", "anim_water = on", "anim_extra = on", "anim_special = on"] {
+            assert!(text.contains(line), "{line}");
+        }
+        assert!(!text.contains("anim_gestures"));
+        // An older file with the gestures on: they stay off, and the file needs nothing new.
+        let old = text.clone() + "anim_gestures = on\r\n";
+        assert!(!lacks_anim(&old));
+        assert!(!anim_gestures());
     }
 }

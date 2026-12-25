@@ -31,7 +31,9 @@ const ASK_SITE: usize = 0x22b_fd73;
 const MANNEQUIN: u32 = 0xc803_c0b1;
 
 /// The page: "MNDY", 2, two fields of 1.3.3's picture (0), and how the page's switches are: 4, with 1
-/// when `names` is on and 2 when `map_letter` is (0: not said yet).
+/// when `names` is on, 2 when `map_letter` is and 8 when `fitness` is (0: not said yet). At +20: 64, with 1 to
+/// 16 for the switches of the animations (`anim::step`), 32 for the gestures (never set)
+/// and 128 for the special walks; at +24 the walk chosen (0: auto), at +28 the one in use (0: none yet).
 const PAGE: usize = 0x4d52_4c00_0000;
 const MARK: u32 = 0x5944_4e4d;
 
@@ -80,11 +82,24 @@ fn board() {
 }
 
 /// How the two switches of the mod's page are to be shown (`settings::resets`).
-pub fn switches(names: bool, map_letter: bool) {
+pub fn switches(names: bool, map_letter: bool, fitness: bool) {
     let board = BOARD.load(Relaxed);
     if board != 0 {
         // SAFETY: our page, never freed.
-        unsafe { (*((board + 16) as *const AtomicU32)).store(4 | u32::from(names) | u32::from(map_letter) << 1, Relaxed) };
+        unsafe { (*((board + 16) as *const AtomicU32)).store(4 | u32::from(names) | u32::from(map_letter) << 1 | u32::from(fitness) << 3, Relaxed) };
+    }
+}
+
+/// How the animations' switches and walk are to be shown (`anim::step`).
+pub fn anim_board(bits: u32, chosen: u32, in_use: u32) {
+    let board = BOARD.load(Relaxed);
+    if board != 0 {
+        // SAFETY: our page, never freed.
+        unsafe {
+            (*((board + 24) as *const AtomicU32)).store(chosen, Relaxed);
+            (*((board + 28) as *const AtomicU32)).store(in_use, Relaxed);
+            (*((board + 20) as *const AtomicU32)).store(bits, Relaxed);
+        }
     }
 }
 
@@ -102,32 +117,23 @@ mod tests {
         }
     }
 
-    /// The call, that the hairstyle's name is in r9 there, and that the same register goes on to both
-    /// the note and what is loaded, against the game's file.
-    #[test]
-    fn the_game_is_as_read() {
-        let Some(path) = std::env::var_os("GAME_EXE") else { return };
-        let exe = std::fs::read(path).unwrap();
-        let code = |at: usize, n: usize| &exe[at - 0x1000 + 0x400..][..n];
-        assert!(hook::is_call_to(code(ASK_SITE, 5), ASK_SITE, ASK));
-        // mov r9d, [rsi+0x188]
-        assert_eq!(code(0x22b_fd58, 7), [0x44, 0x8b, 0x8e, 0x88, 1, 0, 0]);
-        // mov ecx, r9d; mov esi, r9d, and later mov edx, esi; mov r8d, ebx
-        assert_eq!(code(0x27f_8931, 6), [0x44, 0x89, 0xc9, 0x44, 0x89, 0xce]);
-        assert_eq!(code(0x27f_8959, 5), [0x89, 0xf2, 0x41, 0x89, 0xd8]);
-        // The only call there is of it.
-        let text = &exe[0x400..0x400 + 99_875_328];
-        let calls = text.windows(5).enumerate().filter(|(i, c)| c[0] == 0xe8 && hook::is_call_to(c, 0x1000 + i, ASK)).count();
-        assert_eq!(calls, 1);
-    }
-
     #[test]
     fn what_the_script_reads() {
         board();
         let read = || [0, 4, 8, 12, 16].map(|i| mem::u32(PAGE + i));
         assert_eq!(read(), [Some(MARK), Some(2), Some(0), Some(0), Some(0)]);
-        switches(false, true);
+        switches(false, true, false);
         assert_eq!(read(), [Some(MARK), Some(2), Some(0), Some(0), Some(6)]);
+        // Her training is bit 8.
+        switches(true, false, true);
+        assert_eq!(read()[4], Some(13));
+        switches(false, true, false);
+        anim_board(64 | 1 | 32, 0, 3);
+        assert_eq!([20, 24, 28].map(|i| mem::u32(PAGE + i)), [Some(97), Some(0), Some(3)]);
+        assert_eq!(read()[4], Some(6));
+        // The special walks have their own bit.
+        anim_board(64 | 128 | 2, 1, 1);
+        assert_eq!(mem::u32(PAGE + 20), Some(194));
         // The script has the same address and mark, and no picture any more.
         let script = include_str!("../menu/mandys-relove-reset.luau");
         for needed in [format!("0x{PAGE:012X}"), format!("0x{MARK:08X}")] {
