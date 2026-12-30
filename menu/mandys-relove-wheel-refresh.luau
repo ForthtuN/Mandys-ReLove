@@ -117,7 +117,6 @@ vise.on_tick(function(dt)
 
     failedNative = nil
     local ped, slot, reason = settledPed()
-    lastReason = reason
     if key then
         -- A request has already been accepted. Do not retry or render another ped.
         -- Keep checking the accepted slot while it remains stable. Never request
