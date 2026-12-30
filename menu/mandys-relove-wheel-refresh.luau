@@ -48,7 +48,7 @@ local function settledPed()
     if call("0x5729033625EDA6F2", "->b") ~= false then return nil, "cutscene" end
     if call("0xAD6886E212DF34E0", "->b") ~= false then return nil, "character switching" end
     if call("0xF5B05E48C919637E", "->b") ~= false then return nil, "save active/unknown" end
-    if call("0xCAF5A18E7A234107", "->b") ~= false then return nil, "save queued/unknown" end
+    if call("0x0F62045B14D3B3B1", "->b") ~= false then return nil, "save queued/unknown" end
     if call("0x0430B50DC8065BD9", "->b") ~= true then return nil, "screen not ready" end
     if call("PLAYER::IS_PLAYER_CONTROL_ON", "i32->b", 0) ~= true then return nil, "player control unavailable" end
     -- Do not attempt a story headshot in the avatar game mode.
