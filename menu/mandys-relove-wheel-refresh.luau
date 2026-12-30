@@ -155,8 +155,16 @@ vise.on_tick(function(dt)
         waitFor("story portrait key unavailable"); return
     end
     local old = call("0x85F32F00ECA27047", "u32->u64", candidate)
-    if not nonzeroTexture(old) or call("0xD63B41849A1396D8", "->b") ~= true then
-        waitFor("portrait studio or original texture not ready"); return
+    local textureStatus = if type(old) ~= "string" then "unavailable"
+        elseif nonzeroTexture(old) then "nonzero" else "zero"
+    -- Query both readiness values even if the existing texture is missing.
+    -- Report only categories, never the texture handle/pointer itself.
+    local studio = call("0xD63B41849A1396D8", "->b")
+    local studioStatus = if studio == true then "true"
+        elseif studio == false then "false" else "unavailable"
+    if textureStatus ~= "nonzero" or studio ~= true then
+        waitFor("original texture=" .. textureStatus .. "; studio ready=" .. studioStatus)
+        return
     end
     local checkedPed, checkedSlot = settledPed()
     if checkedPed ~= ped or checkedSlot ~= slot then actor, who, stableSince = nil, nil, elapsed; return end
