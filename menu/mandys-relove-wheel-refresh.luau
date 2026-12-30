@@ -12,9 +12,18 @@ local BOARD = 0x4D524C000000
 local MARK = 0x59444E4D
 local ZERO = "0x0000000000000000"
 local elapsed, nextPoll, stableSince = 0, 0, 0
+local armedAt, lastLogAt, loggedReason, lastObserved = nil, -5, nil, nil
 local actor, key, before = nil, nil, nil
 local deadline, done = 0, false
 local lastReason = "waiting for VISE"
+
+local function waitFor(reason)
+    lastReason = reason
+    if reason ~= loggedReason and elapsed - lastLogAt >= 5 then
+        loggedReason, lastLogAt = reason, elapsed
+        vise.log("ReLove wheel portrait: waiting (" .. reason .. ")")
+    end
+end
 
 local function call(hash, signature, ...)
     local ok, value = pcall(vise.native.call, hash, signature, ...)
@@ -64,14 +73,25 @@ end
 vise.log("ReLove wheel portrait: one-shot armed; stay as Mandy in free roam")
 vise.on_tick(function(dt)
     if done then return end
-    -- VISE supplies elapsed seconds. Clamp large stalls; require several observed stable ticks.
-    if type(dt) ~= "number" or dt < 0 or dt ~= dt then return end
-    elapsed += math.min(dt, 0.25)
+    -- Use VISE's documented monotonic clock, even across loading pauses.
+    local okClock, ms = pcall(vise.perf.now_ms)
+    if not okClock or type(ms) ~= "number" or ms < 0 or ms ~= ms then
+        finish("monotonic clock unavailable"); return
+    end
+    if armedAt == nil then
+        armedAt = ms
+        vise.log("ReLove wheel portrait: first tick received")
+    end
+    elapsed = math.max(0, (ms - armedAt) / 1000)
+    if lastObserved and elapsed - lastObserved > 0.75 and not key then
+        actor, stableSince = nil, elapsed
+    end
+    lastObserved = elapsed
     if elapsed < nextPoll then return end
     nextPoll = elapsed + 0.25
-    if elapsed > 120 then finish("timed out (" .. lastReason .. ")"); return end
+    if elapsed > 180 then finish("timed out (" .. lastReason .. ")"); return end
     if not vise.native.available() then
-        lastReason = "native invoker unavailable"
+        waitFor("native invoker unavailable")
         return
     end
 
@@ -89,20 +109,20 @@ vise.on_tick(function(dt)
         return
     end
 
-    if not ped then actor = nil; stableSince = elapsed; return end
-    if ped ~= actor then actor = ped; stableSince = elapsed; return end
+    if not ped then waitFor(reason); actor = nil; stableSince = elapsed; return end
+    if ped ~= actor then actor = ped; stableSince = elapsed; waitFor("real Lucia actor settling"); return end
     if elapsed - stableSince < 5 then return end
 
     if call("0xECEBA71714785DB6", "u32->b", 0xE5D3FEB6) ~= true then
-        lastReason = "portrait preset unavailable"; return
+        waitFor("portrait preset unavailable"); return
     end
     local candidate = call("0x45651669594B90BA", "u32->u32", LUCIA)
     if type(candidate) ~= "number" or candidate == 0 or candidate == 0xffffffff then
-        lastReason = "story portrait key unavailable"; return
+        waitFor("story portrait key unavailable"); return
     end
     local old = call("0x85F32F00ECA27047", "u32->u64", candidate)
     if not nonzeroTexture(old) or call("0xD63B41849A1396D8", "->b") ~= true then
-        lastReason = "portrait studio or original texture not ready"; return
+        waitFor("portrait studio or original texture not ready"); return
     end
     if settledPed() ~= ped then actor = nil; stableSince = elapsed; return end
     -- The documented native takes u32 portrait key, 16-byte ped handle, i32 option.
