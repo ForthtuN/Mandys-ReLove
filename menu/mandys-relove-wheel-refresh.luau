@@ -16,8 +16,10 @@ local armedAt, lastLogAt, loggedReason, lastObserved = nil, -5, nil, nil
 local actor, key, before = nil, nil, nil
 local deadline, done = 0, false
 local lastReason = "waiting for VISE"
+local failedNative = nil
 
 local function waitFor(reason)
+    if failedNative then reason = reason .. "; native unavailable: " .. failedNative end
     lastReason = reason
     if reason ~= loggedReason and elapsed - lastLogAt >= 5 then
         loggedReason, lastLogAt = reason, elapsed
@@ -26,8 +28,10 @@ local function waitFor(reason)
 end
 
 local function call(hash, signature, ...)
+    failedNative = nil
     local ok, value = pcall(vise.native.call, hash, signature, ...)
     if ok then return value end
+    failedNative = hash
     return nil
 end
 
@@ -91,10 +95,12 @@ vise.on_tick(function(dt)
     nextPoll = elapsed + 0.25
     if elapsed > 180 then finish("timed out (" .. lastReason .. ")"); return end
     if not vise.native.available() then
+        failedNative = nil
         waitFor("native invoker unavailable")
         return
     end
 
+    failedNative = nil
     local ped, reason = settledPed()
     lastReason = reason
     if key then
