@@ -79,7 +79,8 @@ local function settledPed()
     if call("0xF5B05E48C919637E", "->b") ~= false then return nil, nil, "save active/unknown" end
     if call("0x0F62045B14D3B3B1", "->b") ~= false then return nil, nil, "save queued/unknown" end
     if call("0x0430B50DC8065BD9", "->b") ~= true then return nil, nil, "screen not ready" end
-    if call("PLAYER::IS_PLAYER_CONTROL_ON", "i32->b", 0) ~= true then return nil, nil, "player control unavailable" end
+    -- IS_PLAYER_CONTROL_ON is actually an interaction-ID check in 1.0.2.1 (VISE prompt_helpers).
+    if call("0xB7CB1BED799F158E", "->b") ~= true then return nil, nil, "gameplay camera not ready" end
     -- Do not attempt a story headshot in the avatar game mode.
     if call("0xE77C20FCE7C8AA9F", "->b") ~= false then return nil, nil, "avatar mode" end
     local ped = call("PLAYER::GET_PLAYER_PED", "i32->h", 0)
